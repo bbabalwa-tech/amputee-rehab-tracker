@@ -1,0 +1,53 @@
+# Runs the tests and the code checks on GitHub's computers every time code
+# is pushed to any branch and on every pull request. A red cross on the pull
+# request means something failed. Open the Actions tab to see which step.
+name: Tests and lint
+
+on:
+  push:
+  pull_request:
+
+# The workflow only reads the code. It cannot change the repo.
+permissions:
+  contents: read
+
+jobs:
+  # The backend tests need no installed packages, so this job installs none.
+  tests:
+    name: tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Run the backend tests
+        run: node --test backend/tests/*.test.js
+
+  # ESLint and Prettier are dev tools pinned in package.json, so this job
+  # installs exactly the versions in package-lock.json first.
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install ESLint and Prettier
+        run: npm ci
+
+      - name: Lint (ESLint)
+        run: npm run lint
+
+      - name: Check formatting (Prettier)
+        run: npm run format:check
