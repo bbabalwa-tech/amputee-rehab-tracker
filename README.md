@@ -24,8 +24,8 @@ scheduled contact happen and keeps a record of it.
 - **Google Apps Script** is the backend: small programs that run inside
   Google's own servers, attached to the Google account, and do all the reading
   and writing to the Sheet. Nobody edits the Sheet by hand.
-- **GitHub Pages** will host the screens people use (the frontend). This is
-  coming in Weekend 3 of the build.
+- **GitHub Pages** hosts the screens people use (the frontend). The dashboard
+  is live at <https://bbabalwa-tech.github.io/amputee-rehab-tracker/>.
 - The screens are plain HTML, CSS and JavaScript, with no frameworks.
 - There is no server to rent, patch or maintain. Google and GitHub run
   everything.
@@ -43,11 +43,16 @@ Built so far:
 - It has been tested end to end from the Apps Script editor and from the
   command line. A request with a missing phone number is rejected and writes
   nothing.
+- A backend function that works out the dashboard numbers, also served by the
+  web app, with 12 offline tests.
+- The dashboard page: four tiles (active patients, due in the next 7 days,
+  more than 7 days late, 30-day contact success rate) and a table of patients
+  needing contact, most overdue first.
+- Continuous integration (CI): GitHub runs the tests, the linter and the
+  formatting check on every push and every pull request.
 
 Coming next:
 
-- Dashboard: who is due for contact this week, who is overdue, and the contact
-  success rate.
 - Patient record: one patient's details and full follow-up history.
 - Follow-up form: log the result of each call or visit.
 - Scheduling trigger: a daily job that creates each patient's week 2, week 6,
@@ -58,8 +63,14 @@ The full V1 plan is in the
 
 ## Repository layout
 
-- `/backend/` holds the Apps Script code and the step-by-step deployment
-  guide.
+- `index.html`, `style.css` and `app.js` are the dashboard page. GitHub Pages
+  serves them from the root of the `main` branch. The web app address and
+  clinic name are set at the top of `app.js`.
+- `/backend/` holds the Apps Script code, its offline tests and the
+  step-by-step deployment guide.
+- `/.github/workflows/test.yml` is the CI workflow.
+- `package.json` pins the developer tools (ESLint and Prettier) and lists the
+  commands below.
 
 ## Getting started
 
@@ -68,11 +79,47 @@ If you want to run this yourself, follow
 the Apps Script project, giving it permission to use your Sheet, deploying it
 as a web app, and testing it.
 
+## Development
+
+You need [Node.js](https://nodejs.org/) 22 or newer. From the repo folder:
+
+```sh
+npm install           # once: installs ESLint and Prettier (developer tools only)
+npm test              # runs the backend tests (needs no install)
+npm run lint          # checks the code for mistakes with ESLint
+npm run format        # formats every file with Prettier
+npm run format:check  # reports unformatted files without changing them
+```
+
+The CI workflow runs the tests, the linter and the formatting check on every
+push and every pull request. A pull request should only be merged when all of
+them pass.
+
+To see the dashboard locally, open `index.html` in a browser. It reads the
+live demo web app set at the top of `app.js`.
+
+## Code style
+
+Formatting is handled by [Prettier](https://prettier.io/), set up in
+`.prettierrc.json` (100 characters per line, 2-space indents, double quotes).
+Files it must leave alone are listed in `.prettierignore`. To format
+everything:
+
+```sh
+npx prettier --write .
+```
+
+Linting is handled by [ESLint](https://eslint.org/), set up in
+`.eslintrc.json`. It uses ESLint's recommended rules and knows about the
+Apps Script services (`SpreadsheetApp`, `Session` and so on) so `Code.gs`
+lints cleanly.
+
 ## Security and POPIA notice
 
 The current web app accepts requests from anyone who has its address, with no
-sign-in. Until access control is added later in the build, use it only with
-made-up test patients. Never enter a real patient's details.
+sign-in, and the public dashboard page shows patient names and phone numbers
+to anyone who opens it. Until access control is added later in the build, use
+it only with made-up test patients. Never enter a real patient's details.
 This is tracked publicly as
 [GitHub issue #3](https://github.com/bbabalwa-tech/amputee-rehab-tracker/issues/3)
 and must be closed before any demo with real data.
