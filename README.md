@@ -73,6 +73,9 @@ as a web app, and testing it.
 The current web app accepts requests from anyone who has its address, with no
 sign-in. Until access control is added later in the build, use it only with
 made-up test patients. Never enter a real patient's details.
+This is tracked publicly as
+[GitHub issue #3](https://github.com/bbabalwa-tech/amputee-rehab-tracker/issues/3)
+and must be closed before any demo with real data.
 
 POPIA is South Africa's Protection of Personal Information Act. Health data
 is special personal information under that Act, so the system is designed to
