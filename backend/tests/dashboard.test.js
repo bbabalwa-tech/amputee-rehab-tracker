@@ -1,0 +1,320 @@
+/**
+ * Offline tests for the dashboard numbers in backend/Code.gs.
+ *
+ * Run from the repo folder:   node --test backend/tests
+ * Needs Node.js 18 or newer. No Google account or internet needed.
+ */
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fixture = require("./fixtures/demo-clinic-2026-12-17.json");
+const { loadCode, sheetDateCell } = require("./load-code");
+
+// Every test pretends "now" is 17 Dec 2026 at 10:00 in South Africa.
+const NOW = new Date("2026-12-17T10:00:00+02:00");
+const TODAY = "2026-12-17";
+
+const PATIENT_HEADERS = ["patient_id", "full_name", "primary_phone", "status", "assigned_practitioner"];
+const FOLLOWUP_HEADERS = [
+  "followup_id",
+  "patient_id",
+  "scheduled_date",
+  "followup_type",
+  "contact_attempted_date",
+  "contact_successful",
+];
+
+/** The calendar date that is `days` days after today (negative = before). */
+function daysFromToday(days) {
+  const d = new Date(TODAY + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** A follow-up row with scheduled_date `days` from today, stored as a date cell. */
+function followup(id, patientId, days, successful, attemptedDays) {
+  return [
+    id,
+    patientId,
+    sheetDateCell(daysFromToday(days)),
+    "week_2",
+    attemptedDays === undefined ? "" : sheetDateCell(daysFromToday(attemptedDays)),
+    successful || "",
+  ];
+}
+
+/** Loads Code.gs with these rows and returns getDashboardData()'s answer. */
+function dashboardFor(patientRows, followupRows, extra) {
+  const code = loadCode(
+    Object.assign(
+      {
+        now: NOW,
+        tabs: {
+          Patients: [PATIENT_HEADERS].concat(patientRows),
+          Followups: [FOLLOWUP_HEADERS].concat(followupRows),
+          "Audit Log": [["timestamp", "user_email", "action", "patient_id", "tab_affected", "details"]],
+        },
+      },
+      extra || {}
+    )
+  );
+  // JSON round trip turns the answer into plain Node objects for comparing.
+  return JSON.parse(JSON.stringify(code.getDashboardData()));
+}
+
+test("1. empty tabs: zero counts, no success rate, empty table", () => {
+  const data = dashboardFor([], []);
+  assert.equal(data.ok, true);
+  assert.equal(data.total_active_patients, 0);
+  assert.equal(data.due_soon, 0);
+  assert.equal(data.overdue_count, 0);
+  assert.equal(data.in_trouble_count, 0);
+  assert.equal(data.contact_success_rate_30d, null);
+  assert.deepEqual(data.overdue_patients, []);
+  assert.equal(data.generated_at, NOW.toISOString());
+});
+
+test("2. a mix of due soon, overdue, in trouble and completed follow-ups", () => {
+  const patients = [
+    ["p1", "Alice", "0820000001", "active", "Dr A"],
+    ["p2", "Bongi", "0820000002", "active", "Dr B"],
+    ["p3", "Chris", "0820000003", "active", "Dr A"],
+  ];
+  const followups = [
+    followup("f1", "p1", 0, ""), // due today: due soon
+    followup("f2", "p1", 5, "no", -1), // in 5 days, tried yesterday, no answer: due soon
+    followup("f3", "p2", 7, ""), // in 7 days: due soon (last day of the window)
+    followup("f4", "p2", 8, ""), // in 8 days: not yet
+    followup("f5", "p1", -3, ""), // 3 days late: not counted anywhere yet
+    followup("f6", "p2", -10, "partial", -9), // 10 days late, partial contact: overdue
+    followup("f7", "p1", -30, ""), // 30 days late: in trouble
+    followup("f8", "p3", -40, "yes", -39), // done: never counted
+    followup("f9", "p1", 3, "yes", 0), // done early: not due soon
+  ];
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.total_active_patients, 3);
+  assert.equal(data.due_soon, 3);
+  assert.equal(data.overdue_count, 2, "overdue includes the in-trouble one");
+  assert.equal(data.in_trouble_count, 1);
+  assert.deepEqual(
+    data.overdue_patients.map((r) => [r.patient_id, r.days_overdue, r.tier]),
+    [
+      ["p1", 30, "in_trouble"],
+      ["p2", 10, "overdue"],
+    ]
+  );
+  assert.deepEqual(data.overdue_patients[1], {
+    patient_id: "p2",
+    full_name: "Bongi",
+    primary_phone: "0820000002",
+    assigned_practitioner: "Dr B",
+    followup_type: "week_2",
+    scheduled_date: daysFromToday(-10),
+    days_overdue: 10,
+    tier: "overdue",
+  });
+});
+
+test("3. day boundaries: 7 days late is not overdue, 8 is; 21 is overdue, 22 is in trouble", () => {
+  const patients = [["p1", "Alice", "0820000001", "active", "Dr A"]];
+  const followups = [
+    followup("a", "p1", -7, ""),
+    followup("b", "p1", -8, ""),
+    followup("c", "p1", -21, ""),
+    followup("d", "p1", -22, ""),
+  ];
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.overdue_count, 3);
+  assert.equal(data.in_trouble_count, 1);
+  assert.deepEqual(
+    data.overdue_patients.map((r) => [r.days_overdue, r.tier]),
+    [
+      [22, "in_trouble"],
+      [21, "overdue"],
+      [8, "overdue"],
+    ]
+  );
+});
+
+test("4. 30-day success rate: 30 days ago counts, 31 days ago does not", () => {
+  const followups = [
+    followup("a", "p1", -30, "yes", -30), // attempted exactly 30 days ago: in
+    followup("b", "p1", -31, "yes", -31), // 31 days ago: out
+    followup("c", "p1", -2, "no", -2), // in, not successful
+    followup("d", "p1", -1, "partial", 0), // today, partial is not a success
+  ];
+  const data = dashboardFor([], followups);
+  // 1 success out of 3 attempts = 33.3%, rounded to 33.
+  assert.equal(data.contact_success_rate_30d, 33);
+
+  const onlyOld = dashboardFor([], [followup("b", "p1", -31, "yes", -31)]);
+  assert.equal(onlyOld.contact_success_rate_30d, null, "no attempts in 30 days gives null");
+
+  const allGood = dashboardFor([], [followup("a", "p1", -30, "yes", -30)]);
+  assert.equal(allGood.contact_success_rate_30d, 100);
+});
+
+test("5. overdue table is sorted most overdue first and stops at 50 rows", () => {
+  const patients = [];
+  const followups = [];
+  // 60 overdue follow-ups, added in a shuffled order, 9 to 68 days late.
+  for (let i = 0; i < 60; i++) {
+    const daysLate = 9 + ((i * 37) % 60);
+    patients.push(["p" + i, "Patient " + i, "08200000" + i, "active", "Dr A"]);
+    followups.push(followup("f" + i, "p" + i, -daysLate, ""));
+  }
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.overdue_count, 60, "the count is not capped");
+  assert.equal(data.overdue_patients.length, 50);
+  assert.equal(data.overdue_patients[0].days_overdue, 68);
+  assert.equal(data.overdue_patients[49].days_overdue, 19);
+  for (let i = 1; i < data.overdue_patients.length; i++) {
+    assert.ok(
+      data.overdue_patients[i - 1].days_overdue >= data.overdue_patients[i].days_overdue,
+      "row " + i + " is out of order"
+    );
+  }
+});
+
+test("6. dates: text, text with an apostrophe, and date cells all read as the same day", () => {
+  const code = loadCode({ now: NOW });
+  const tz = "Africa/Johannesburg";
+  // DEMO Thandi Mokoena's fitting_date in the seeded Patients tab is the text 2025-07-10.
+  const fromText = code.toDayNumber_("2025-07-10", tz);
+  assert.equal(code.dayNumberToText_(fromText), "2025-07-10");
+  assert.equal(code.toDayNumber_("'2025-07-10", tz), fromText);
+  assert.equal(code.toDayNumber_(" 2025-07-10 ", tz), fromText);
+  assert.equal(code.toDayNumber_(sheetDateCell("2025-07-10"), tz), fromText);
+  // A date cell from a spreadsheet set to UTC is midnight UTC instead.
+  assert.equal(code.toDayNumber_(new Date("2025-07-10T00:00:00Z"), "Etc/UTC"), fromText);
+  // Other written dates fall back to JavaScript's own reading.
+  assert.equal(code.toDayNumber_("10 July 2025", tz), fromText);
+  // Blanks and nonsense are skipped.
+  assert.equal(code.toDayNumber_("", tz), null);
+  assert.equal(code.toDayNumber_(null, tz), null);
+  assert.equal(code.toDayNumber_("not a date", tz), null);
+});
+
+test("7. late at night in South Africa still counts as the South African date", () => {
+  // 00:30 on 18 Dec in Johannesburg is still 22:30 on 17 Dec in UTC time.
+  // If the code used the UTC date, a follow-up would turn overdue two hours
+  // late. These checks prove it uses the South African date.
+  const patients = [["p1", "Alice", "0820000001", "active", "Dr A"]];
+  const rows = [followup("a", "p1", -7, "")]; // 10 Dec
+  const lateEvening = dashboardFor(patients, rows, { now: new Date("2026-12-17T23:30:00+02:00") });
+  assert.equal(lateEvening.overdue_count, 0, "on the 17th, 10 Dec is 7 days late");
+  const justAfterMidnight = dashboardFor(patients, rows, { now: new Date("2026-12-18T00:30:00+02:00") });
+  assert.equal(justAfterMidnight.overdue_count, 1, "on the 18th, 10 Dec is 8 days late");
+});
+
+test("8. rows: blank rows skipped, headers trimmed, status ignores capitals and spaces", () => {
+  const code = loadCode({
+    now: NOW,
+    tabs: {
+      Patients: [
+        [" patient_id ", "full_name", "status"],
+        ["p1", "Alice", "active"],
+        ["", "", ""],
+        ["p2", "Bongi", "Active "],
+      ],
+    },
+  });
+  const rows = code.getRowsAsObjects_(code.tabs.Patients);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].patient_id, "p1");
+
+  const data = dashboardFor(
+    [["p1", "Alice", "0820000001", " Active", "Dr A"]],
+    [followup("a", "p1", -9, "")]
+  );
+  assert.equal(data.total_active_patients, 1);
+  assert.equal(data.overdue_count, 1);
+});
+
+test("9. only active patients' follow-ups reach the queues and the table", () => {
+  const patients = [
+    ["p1", "Alice", "0820000001", "active", "Dr A"],
+    ["p2", "Bongi", "0820000002", "deceased", "Dr B"],
+    ["p3", "Chris", "0820000003", "inactive", "Dr A"],
+    ["p4", "Dineo", "0820000004", "lost_to_follow_up", "Dr B"],
+    ["p5", "Eli", "0820000005", "", "Dr A"],
+  ];
+  const followups = [];
+  ["p1", "p2", "p3", "p4", "p5", "ghost"].forEach((id) => {
+    followups.push(followup(id + "-due", id, 2, "")); // due soon
+    followups.push(followup(id + "-late", id, -10, "")); // overdue
+    followups.push(followup(id + "-old", id, -40, "no", -2)); // in trouble, tried 2 days ago
+  });
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.total_active_patients, 1);
+  assert.equal(data.due_soon, 1, "only Alice's");
+  assert.equal(data.overdue_count, 2, "only Alice's two");
+  assert.equal(data.in_trouble_count, 1);
+  assert.deepEqual(
+    data.overdue_patients.map((r) => r.full_name),
+    ["Alice", "Alice"],
+    "no deceased, inactive, lost, blank-status or unknown patient in the table"
+  );
+  // The success rate still counts all 6 attempts made in the last 30 days.
+  assert.equal(data.contact_success_rate_30d, 0);
+});
+
+test("10. seeded Demo Clinic data on 17 Dec 2026 gives the expected numbers", () => {
+  const followups = fixture.Followups.map((row, i) => {
+    if (i === 0) return row;
+    const copy = row.slice();
+    copy[2] = copy[2] ? sheetDateCell(copy[2]) : ""; // scheduled_date
+    copy[4] = copy[4] ? sheetDateCell(copy[4]) : ""; // contact_attempted_date
+    return copy;
+  });
+  const code = loadCode({ now: NOW, tabs: { Patients: fixture.Patients, Followups: followups } });
+  const data = JSON.parse(JSON.stringify(code.getDashboardData()));
+  assert.equal(data.total_active_patients, 11);
+  assert.equal(data.due_soon, 1);
+  assert.equal(data.overdue_count, 6);
+  assert.equal(data.in_trouble_count, 6);
+  assert.equal(data.contact_success_rate_30d, 100);
+  assert.deepEqual(
+    data.overdue_patients.map((r) => [r.full_name, r.followup_type, r.scheduled_date, r.days_overdue]),
+    [
+      ["DEMO Johannes van Wyk", "month_3", "2025-12-21", 361],
+      ["DEMO Fatima Patel", "month_3", "2026-03-03", 289],
+      ["DEMO Pieter Botha", "week_6", "2026-07-13", 157],
+      ["DEMO Pieter Botha", "month_3", "2026-08-30", 109],
+      ["DEMO Ayanda Mthembu", "week_6", "2026-11-09", 38],
+      ["DEMO Lindiwe Khumalo", "month_3", "2026-11-10", 37],
+    ]
+  );
+});
+
+test("11. doGet answers with JSON, and a missing tab gives a clear error", () => {
+  const code = loadCode({
+    now: NOW,
+    tabs: { Patients: [PATIENT_HEADERS], Followups: [FOLLOWUP_HEADERS] },
+  });
+  const output = code.doGet({ parameter: {} });
+  assert.equal(output.mimeType, "application/json");
+  const body = JSON.parse(output.getContent());
+  assert.equal(body.ok, true);
+  assert.equal(body.overdue_count, 0);
+
+  const broken = loadCode({ now: NOW, tabs: { Patients: [PATIENT_HEADERS] } });
+  const errorBody = JSON.parse(broken.doGet({}).getContent());
+  assert.deepEqual(errorBody, { ok: false, error: 'Tab "Followups" was not found in the spreadsheet.' });
+});
+
+test("12. addPatient still writes by header name after the refactor", () => {
+  const code = loadCode({
+    now: NOW,
+    tabs: {
+      Patients: [["patient_id", "full_name", "primary_phone", "created_by"]],
+      "Audit Log": [["timestamp", "user_email", "action", "patient_id", "tab_affected", "details"]],
+    },
+  });
+  const result = code.addPatient({ full_name: "TEST Person", primary_phone: "0820000000" });
+  assert.equal(result.ok, true);
+  const row = code.tabs.Patients.rows[1];
+  assert.equal(row[1], "'TEST Person");
+  assert.equal(row[2], "'0820000000");
+  assert.equal(row[3], "'owner@example.com");
+  assert.equal(code.tabs["Audit Log"].rows.length, 2);
+});
