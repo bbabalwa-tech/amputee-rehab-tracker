@@ -48,7 +48,7 @@ The same URL does two jobs:
    Sheets and your email address. If it asks for Google Drive, step 7 didn't
    save.
 10. The **Execution log** at the bottom should show
-   `{"ok":true,"patient_id":"..."}`.
+    `{"ok":true,"patient_id":"..."}`.
 11. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**. The **Patients** tab
     has a new row for "TEST Fake Patient" and the **Audit Log** tab has a
     matching `create` row with the same patient_id.
@@ -67,7 +67,7 @@ The same URL does two jobs:
 
 ## Redeploying after a code change
 
-Use this so the URL stays the same. Making a *new* deployment gives a new URL
+Use this so the URL stays the same. Making a _new_ deployment gives a new URL
 and the old one keeps running the old code.
 
 1. Paste the updated `backend/Code.gs` (and `backend/appsscript.json`, if it

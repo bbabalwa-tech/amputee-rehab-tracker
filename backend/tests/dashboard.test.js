@@ -13,7 +13,13 @@ const { loadCode, sheetDateCell } = require("./load-code");
 const NOW = new Date("2026-12-17T10:00:00+02:00");
 const TODAY = "2026-12-17";
 
-const PATIENT_HEADERS = ["patient_id", "full_name", "primary_phone", "status", "assigned_practitioner"];
+const PATIENT_HEADERS = [
+  "patient_id",
+  "full_name",
+  "primary_phone",
+  "status",
+  "assigned_practitioner",
+];
 const FOLLOWUP_HEADERS = [
   "followup_id",
   "patient_id",
@@ -51,7 +57,9 @@ function dashboardFor(patientRows, followupRows, extra) {
         tabs: {
           Patients: [PATIENT_HEADERS].concat(patientRows),
           Followups: [FOLLOWUP_HEADERS].concat(followupRows),
-          "Audit Log": [["timestamp", "user_email", "action", "patient_id", "tab_affected", "details"]],
+          "Audit Log": [
+            ["timestamp", "user_email", "action", "patient_id", "tab_affected", "details"],
+          ],
         },
       },
       extra || {}
@@ -202,7 +210,9 @@ test("7. late at night in South Africa still counts as the South African date", 
   const rows = [followup("a", "p1", -7, "")]; // 10 Dec
   const lateEvening = dashboardFor(patients, rows, { now: new Date("2026-12-17T23:30:00+02:00") });
   assert.equal(lateEvening.overdue_count, 0, "on the 17th, 10 Dec is 7 days late");
-  const justAfterMidnight = dashboardFor(patients, rows, { now: new Date("2026-12-18T00:30:00+02:00") });
+  const justAfterMidnight = dashboardFor(patients, rows, {
+    now: new Date("2026-12-18T00:30:00+02:00"),
+  });
   assert.equal(justAfterMidnight.overdue_count, 1, "on the 18th, 10 Dec is 8 days late");
 });
 
@@ -274,7 +284,12 @@ test("10. seeded Demo Clinic data on 17 Dec 2026 gives the expected numbers", ()
   assert.equal(data.in_trouble_count, 6);
   assert.equal(data.contact_success_rate_30d, 100);
   assert.deepEqual(
-    data.overdue_patients.map((r) => [r.full_name, r.followup_type, r.scheduled_date, r.days_overdue]),
+    data.overdue_patients.map((r) => [
+      r.full_name,
+      r.followup_type,
+      r.scheduled_date,
+      r.days_overdue,
+    ]),
     [
       ["DEMO Johannes van Wyk", "month_3", "2025-12-21", 361],
       ["DEMO Fatima Patel", "month_3", "2026-03-03", 289],
@@ -299,7 +314,10 @@ test("11. doGet answers with JSON, and a missing tab gives a clear error", () =>
 
   const broken = loadCode({ now: NOW, tabs: { Patients: [PATIENT_HEADERS] } });
   const errorBody = JSON.parse(broken.doGet({}).getContent());
-  assert.deepEqual(errorBody, { ok: false, error: 'Tab "Followups" was not found in the spreadsheet.' });
+  assert.deepEqual(errorBody, {
+    ok: false,
+    error: 'Tab "Followups" was not found in the spreadsheet.',
+  });
 });
 
 test("12. addPatient still writes by header name after the refactor", () => {
