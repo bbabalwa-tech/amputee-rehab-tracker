@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Dashboard fetch test</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+    input { width: 100%; padding: 0.5rem; font-size: 0.9rem; box-sizing: border-box; }
+    button { margin-top: 0.75rem; padding: 0.5rem 1rem; font-size: 1rem; }
+    pre { background: #f4f4f4; padding: 1rem; white-space: pre-wrap; word-break: break-all; }
+    .ok { color: #1b7a1b; font-weight: bold; }
+    .fail { color: #b00020; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Dashboard fetch test</h1>
+  <p>
+    This page checks that a web page on another website can read the
+    dashboard numbers from the Apps Script web app. Open it straight from your
+    computer (double click the downloaded file), then press the button.
+  </p>
+  <label for="url">Web app URL (ends in /exec)</label>
+  <input id="url" value="https://script.google.com/macros/s/AKfycbykOMc83_OLwWxSQ08WNI5Sa8nCEmotZocJBBR0xF52AyLRUGMXaAb2xNynhrsY3zez5w/exec">
+  <button id="go">Fetch dashboard data</button>
+  <p id="status"></p>
+  <pre id="output"></pre>
+
+  <script>
+    // A plain GET with no extra headers. That keeps it a "simple request",
+    // so the browser doesn't send a CORS preflight check that Apps Script
+    // can't answer.
+    document.getElementById("go").addEventListener("click", async function () {
+      const status = document.getElementById("status");
+      const output = document.getElementById("output");
+      const url = document.getElementById("url").value.trim();
+      status.className = "";
+      status.textContent = "Fetching...";
+      output.textContent = "";
+      try {
+        const response = await fetch(url);
+        const data = await response.json();
+        if (data.ok) {
+          status.className = "ok";
+          status.textContent = "PASS: the browser read the dashboard data.";
+        } else {
+          status.className = "fail";
+          status.textContent = "The web app answered, but with an error (see below).";
+        }
+        output.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        status.className = "fail";
+        status.textContent =
+          "FAIL: the browser could not read the answer. Press F12, open the Console tab " +
+          "and copy any red message into the task thread.";
+        output.textContent = String(err);
+      }
+    });
+  </script>
+</body>
+</html>
