@@ -1,7 +1,7 @@
 /**
  * Loads backend/Code.gs into Node.js with pretend versions of the Google
  * services it uses (SpreadsheetApp, Session, Utilities, ContentService,
- * Logger). This lets the tests run on any computer with no Google account.
+ * UrlFetchApp, Logger). This lets the tests run on any computer with no Google account.
  *
  * Only the small parts of each Google service that Code.gs calls are faked.
  */
@@ -25,21 +25,47 @@ function formatDay(date, timeZone) {
 
 /** A pretend Sheet tab holding a header row plus data rows. */
 function fakeSheet(name, rows) {
-  return {
+  const sheet = {
     rows: rows,
+    frozenRows: 0,
+    format: {},
     getName: () => name,
     getLastColumn: () => (rows.length ? rows[0].length : 0),
     getLastRow: () => rows.length,
-    getRange: (row, col, numRows, numCols) => ({
-      getValues: () =>
-        rows.slice(row - 1, row - 1 + numRows).map((r) => {
-          const out = r.slice(col - 1, col - 1 + numCols);
-          while (out.length < numCols) out.push("");
-          return out;
-        }),
-    }),
+    getRange: (row, col, numRows, numCols) => {
+      const range = {
+        getValues: () =>
+          rows.slice(row - 1, row - 1 + numRows).map((r) => {
+            const out = r.slice(col - 1, col - 1 + numCols);
+            while (out.length < numCols) out.push("");
+            return out;
+          }),
+        setValues: (values) => {
+          values.forEach((valueRow, i) => {
+            const target = rows[row - 1 + i] || (rows[row - 1 + i] = []);
+            valueRow.forEach((v, j) => {
+              target[col - 1 + j] = v;
+            });
+          });
+          return range;
+        },
+        setFontWeight: (weight) => {
+          sheet.format.fontWeight = weight;
+          return range;
+        },
+        setBackground: (colour) => {
+          sheet.format.background = colour;
+          return range;
+        },
+      };
+      return range;
+    },
+    setFrozenRows: (n) => {
+      sheet.frozenRows = n;
+    },
     appendRow: (r) => rows.push(r),
   };
+  return sheet;
 }
 
 /**
@@ -47,6 +73,10 @@ function fakeSheet(name, rows) {
  *   tabs:          { "Patients": [[headers], [row], ...], ... }
  *   now:           the moment "now" should be (a Date)
  *   sheetTimeZone: the spreadsheet's time zone setting
+ *   config:        values to put into Code.gs's CONFIG, for example
+ *                  { GOOGLE_CLIENT_ID: "test-client" }
+ *   tokenInfo:     function(token) returning { code, body } for the pretend
+ *                  Google token check. Without it, every token is refused.
  */
 function loadCode(options) {
   const opts = options || {};
@@ -55,6 +85,8 @@ function loadCode(options) {
     tabs[name] = fakeSheet(name, opts.tabs[name]);
   });
   const logs = [];
+  const tokenInfoCalls = [];
+  const tokenInfo = opts.tokenInfo || (() => ({ code: 400, body: '{"error":"invalid_token"}' }));
   const RealDate = Date;
   const fixedNow = opts.now ? opts.now.getTime() : RealDate.now();
 
@@ -85,7 +117,22 @@ function loadCode(options) {
       openById: () => ({
         getSheetByName: (name) => tabs[name] || null,
         getSpreadsheetTimeZone: () => opts.sheetTimeZone || SA_TIME_ZONE,
+        insertSheet: (name) => {
+          tabs[name] = fakeSheet(name, []);
+          return tabs[name];
+        },
       }),
+    },
+    UrlFetchApp: {
+      fetch: (url) => {
+        const token = decodeURIComponent(url.split("?id_token=")[1] || "");
+        tokenInfoCalls.push(token);
+        const answer = tokenInfo(token);
+        return {
+          getResponseCode: () => answer.code,
+          getContentText: () => answer.body,
+        };
+      },
     },
     ContentService: {
       MimeType: { JSON: "application/json" },
@@ -105,7 +152,14 @@ function loadCode(options) {
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(CODE_PATH, "utf8"), context, { filename: "Code.gs" });
+  // CONFIG is a const inside Code.gs, so it is not on the context object.
+  // Changing its properties from inside the same context works.
+  if (opts.config) {
+    context.__configOverrides = opts.config;
+    vm.runInContext("Object.assign(CONFIG, __configOverrides);", context);
+  }
   context.logs = logs;
+  context.tokenInfoCalls = tokenInfoCalls;
   context.tabs = tabs;
   return context;
 }
