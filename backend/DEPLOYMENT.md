@@ -7,8 +7,7 @@ The backend is a standalone Google Apps Script project called
 
 ## Web app URL
 
-**Demo Clinic:** `PASTE_WEB_APP_URL_HERE` (placeholder: not deployed yet)
-
+**Demo Clinic:** `https://script.google.com/macros/s/AKfycbykOMc83_OLwWxSQ08WNI5Sa8nCEmotZocJBBR0xF52AyLRUGMXaAb2xNynhrsY3zez5w/exec`
 The URL ends in `/exec`. Anyone who has it can add patients, so treat it like a
 key (see "Security" below).
 
