@@ -8,6 +8,7 @@ The backend is a standalone Google Apps Script project called
 ## Web app URL
 
 **Demo Clinic:** `https://script.google.com/macros/s/AKfycbykOMc83_OLwWxSQ08WNI5Sa8nCEmotZocJBBR0xF52AyLRUGMXaAb2xNynhrsY3zez5w/exec`
+
 The URL ends in `/exec`. Anyone who has it can add patients, so treat it like a
 key (see "Security" below).
 
@@ -54,8 +55,8 @@ key (see "Security" below).
 4. **Execute as:** Me (blossworkflows@gmail.com).
 5. **Who has access:** Anyone.
 6. Click **Deploy**, then copy the **Web app URL**.
-7. Send the URL in the task thread so Claude adds it above, or replace
-   `PASTE_WEB_APP_URL_HERE` yourself.
+7. Put the URL in the "Web app URL" section above (or send it in the task
+   thread so Claude adds it).
 
 ## Redeploying after a code change
 
