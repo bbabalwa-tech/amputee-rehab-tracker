@@ -1,0 +1,5 @@
+# Test fixtures are copies of real Sheet exports. Keep them exactly as exported.
+backend/tests/fixtures/
+
+# Written by npm. Never edit by hand.
+package-lock.json

@@ -1,0 +1,16 @@
+{
+  "name": "amputee-rehab-tracker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Patient tracking and follow-up register for amputee rehabilitation in South Africa.",
+  "scripts": {
+    "test": "node --test backend/tests/*.test.js",
+    "lint": "eslint --ext .js,.gs .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "eslint": "8.57.1",
+    "prettier": "3.10.3"
+  }
+}
