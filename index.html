@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en-ZA">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Ask search engines not to list this page: it shows patient names. -->
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Dashboard: Amputee Rehab Tracker</title>
+    <link rel="stylesheet" href="style.css" />
+    <!-- defer: run app.js after the page below has been read. -->
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container site-header-inner">
+        <p class="product-name">Amputee Rehab Tracker</p>
+        <div class="tenant">
+          <p class="tenant-name" id="tenant-name"></p>
+          <p class="last-updated" id="last-updated">Not loaded yet</p>
+        </div>
+      </div>
+    </header>
+
+    <main class="container page-content">
+      <h1>Dashboard</h1>
+
+      <!-- Only one of these three blocks shows at a time: loading, error or the dashboard. -->
+      <p class="status" id="loading-state" role="status">Loading the latest numbers...</p>
+
+      <div class="status status-error" id="error-state" role="alert" hidden>
+        <p class="status-title">The dashboard could not load.</p>
+        <p id="error-message"></p>
+        <button type="button" class="button" id="retry-button">Try again</button>
+      </div>
+
+      <div id="dashboard" hidden>
+        <section aria-label="Summary">
+          <ul class="tiles">
+            <li class="tile tone-neutral">
+              <p class="tile-number" id="active-count"></p>
+              <p class="tile-label">Total active patients</p>
+            </li>
+            <li class="tile tone-amber">
+              <p class="tile-number" id="due-soon-count"></p>
+              <p class="tile-label">Due in next 7 days</p>
+            </li>
+            <li class="tile tone-red">
+              <p class="tile-number" id="overdue-count"></p>
+              <p class="tile-label">More than 7 days late</p>
+              <p class="tile-note" id="in-trouble-note"></p>
+            </li>
+            <li class="tile tone-neutral" id="success-rate-tile">
+              <p class="tile-number" id="success-rate"></p>
+              <p class="tile-label">30-day contact success rate</p>
+            </li>
+          </ul>
+        </section>
+
+        <section aria-labelledby="overdue-heading">
+          <h2 id="overdue-heading">Patients needing contact</h2>
+          <p class="empty-message" id="no-overdue-message" hidden>
+            No overdue patients. Well done.
+          </p>
+          <table class="overdue-table" id="overdue-table">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Phone</th>
+                <th scope="col">Follow-up type</th>
+                <th scope="col">Scheduled date</th>
+                <th scope="col" class="numeric">Days overdue</th>
+                <th scope="col">Tier</th>
+                <th scope="col">Assigned practitioner</th>
+              </tr>
+            </thead>
+            <tbody id="overdue-rows"></tbody>
+          </table>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <p>
+          Demo data only. This page is public, so never enter a real patient's details until access
+          control is in place.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>
