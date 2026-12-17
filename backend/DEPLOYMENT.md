@@ -9,15 +9,14 @@ The backend is a standalone Google Apps Script project called
 
 **Demo Clinic:** `https://script.google.com/macros/s/AKfycbykOMc83_OLwWxSQ08WNI5Sa8nCEmotZocJBBR0xF52AyLRUGMXaAb2xNynhrsY3zez5w/exec`
 
-The URL ends in `/exec`. Anyone who has it can add patients and, since the
-dashboard endpoint, read every patient's name and phone number on the
-dashboard. Treat it like a key (see "Security" below).
+The URL ends in `/exec`. Since the sign-in lock-down (GitHub issue #3), the
+URL alone gives nobody access: every request must carry a Google sign-in
+token for an email that is active on the **Staff** tab of the Sheet.
 
-The same URL does two jobs:
-
-- **POST** (a program sending data) runs `doPost`, which adds a patient.
-- **GET** (opening the URL in a browser, or a page calling `fetch(url)`) runs
-  `doGet`, which returns the dashboard numbers as JSON.
+- **POST** (what the dashboard page sends) runs `doPost`. The body says what
+  to do (`getDashboard` or `addPatient`) and carries the sign-in token.
+- **GET** (opening the URL in a browser) runs `doGet`, which always answers
+  with a refusal and shows no patient data.
 
 ## First-time setup
 
@@ -44,14 +43,18 @@ The same URL does two jobs:
    blossworkflows@gmail.com, click **Advanced**, then
    **Go to Amputee Rehab Tracker Backend (unsafe)**, then **Allow**. Google
    shows "unsafe" for every script that hasn't been through its app review;
-   this is your own script. The permission list should show only Google
-   Sheets and your email address. If it asks for Google Drive, step 7 didn't
-   save.
+   this is your own script. The permission list should show three things:
+   Google Sheets, your email address, and "Connect to an external service"
+   (used to ask Google to check sign-in tokens). Tick every box. If it asks
+   for Google Drive, step 7 didn't save.
 10. The **Execution log** at the bottom should show
     `{"ok":true,"patient_id":"..."}`.
 11. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**. The **Patients** tab
     has a new row for "TEST Fake Patient" and the **Audit Log** tab has a
     matching `create` row with the same patient_id.
+12. In the function menu, choose `setupStaffTab` and click **Run**. It creates
+    the **Staff** tab and adds the owner as an active admin. Then follow
+    "Turning on sign-in" below from Part A.
 
 ## Deploying as a web app (first time)
 
@@ -81,127 +84,202 @@ and the old one keeps running the old code.
 Saving in the editor is not enough. Until step 5, the web app URL keeps
 running the old version.
 
-## Redeploying with the dashboard endpoint (Weekend 3 Session 5)
+## Turning on sign-in (Weekend 7 lock-down, closes issue #3)
 
-This change adds `getDashboardData`, `doGet` and `testGetDashboardData` to
-`Code.gs`. `appsscript.json` has not changed, and no new permissions are
-needed. Steps on Windows, in Chrome:
+Do the parts in order. The order is what keeps you from locking yourself
+out: your Staff row is added and checked (Part C) before the new code goes
+live (Part D).
 
-1. Open https://script.google.com and check the avatar at the top right is
-   blossworkflows@gmail.com.
-2. Open the project **Amputee Rehab Tracker Backend**.
-3. On GitHub, open `backend/Code.gs` on the `main` branch and click
-   **Copy raw file** (two overlapping squares, top right of the code).
-4. In the Apps Script editor, click inside `Code.gs`, press **Ctrl+A** to
-   select everything, then **Ctrl+V** to paste. Press **Ctrl+S** to save.
-5. In the function menu next to **Debug**, choose `testGetDashboardData` and
-   click **Run**.
-6. The **Execution log** shows the dashboard numbers, starting with
-   `"ok": true`. Compare them with the expected numbers in the pull request.
-   The numbers depend on today's date, so they can change from one day to
-   the next.
-7. Click **Deploy**, then **Manage deployments**.
-8. Select the `v1 add patient` deployment and click the pencil (**Edit**).
-9. Under **Version**, choose **New version**. In **Description**, type
-   `v2 dashboard endpoint`. Click **Deploy**.
-10. Check the URL shown is the same one as in "Web app URL" above. If it
-    is different, you made a new deployment by mistake: send the new URL in
-    the task thread.
-11. Do the three checks in "Testing the dashboard (GET)" below.
+Between merging the pull request (Part B) and redeploying (Part D), the
+dashboard page shows an error, because the new page talks to the old
+backend. That is expected and writes nothing to the Sheet.
 
-## Testing adding a patient (POST)
+### Part A: create the Google sign-in client ID (Google Cloud)
 
-Replace `URL` with the web app URL. These send an obviously fake patient.
+1. In Chrome, open https://console.cloud.google.com and check the avatar at
+   the top right is blossworkflows@gmail.com. Switch account if it isn't. If
+   Google asks you to accept the Google Cloud terms, reading and accepting
+   them is your step.
+2. Click the project picker at the top left (next to the Google Cloud logo),
+   then **New project**. Project name: `Amputee Rehab Tracker`. Location:
+   **No organization**. Click **Create**, wait for the notification, then
+   click **Select project**.
+3. Open https://console.cloud.google.com/auth/overview (this is the
+   **Google Auth Platform** page) and click **Get started**.
+4. **App information:** App name `Amputee Rehab Tracker`, User support email
+   blossworkflows@gmail.com. Click **Next**.
+5. **Audience:** choose **External**. Click **Next**.
+6. **Contact information:** blossworkflows@gmail.com. Click **Next**.
+7. **Finish:** read Google's API Services User Data Policy and tick the box if
+   you agree (this one is yours to tick). Click **Continue**, then **Create**.
+8. In the left menu click **Clients**, then **Create client**.
+9. **Application type:** Web application. **Name:** `Dashboard on GitHub Pages`.
+10. Under **Authorized JavaScript origins** click **Add URI** and type exactly
+    `https://bbabalwa-tech.github.io` (no slash at the end, no
+    `/amputee-rehab-tracker`). Leave **Authorized redirect URIs** empty.
+11. Click **Create**. A box shows the **Client ID** (it ends in
+    `.apps.googleusercontent.com`) and a client secret. Copy the Client ID
+    only. The tracker never uses the client secret, so don't paste it
+    anywhere; close the box.
+12. Leave **Audience** on **Testing**. Because the tracker only asks Google
+    for a name and email address, any Google account can press the sign-in
+    button without being added as a test user. The Staff tab decides who
+    actually gets in.
+13. Send the Client ID in the task thread. Claude puts it in `app.js` and
+    `backend/Code.gs` (both files need the same value). Google can take from
+    5 minutes to a few hours before a new origin works.
 
-Mac (Terminal):
+### Part B: merge the pull request
+
+1. Review the pull request on GitHub and wait for the **tests** and **lint**
+   checks to go green.
+2. Click **Merge pull request**. GitHub Pages updates the dashboard page within
+   a few minutes.
+
+### Part C: update the Apps Script project and add yourself to Staff
+
+1. Open https://script.google.com, check the avatar is
+   blossworkflows@gmail.com, and open **Amputee Rehab Tracker Backend**.
+2. On GitHub, open `backend/Code.gs` on the `main` branch, click
+   **Copy raw file**, then in the editor's `Code.gs` press **Ctrl+A**,
+   **Ctrl+V** and **Ctrl+S**.
+3. Do the same for `backend/appsscript.json` into the editor's
+   `appsscript.json` (it gained one permission line). Save.
+4. Near the top of the editor's `Code.gs`, check `GOOGLE_CLIENT_ID` is your
+   Client ID and not `""`. If it is empty, stop: the client ID was not merged.
+5. In the function menu, choose `setupStaffTab` and click **Run**.
+6. Google asks for permission again, because of the new "Connect to an
+   external service" permission. Click **Review permissions**, choose
+   blossworkflows@gmail.com, click **Advanced**, then
+   **Go to Amputee Rehab Tracker Backend (unsafe)**. Tick **Select all** so
+   every permission is ticked, then click **Continue**.
+7. The **Execution log** shows `"ok": true` and
+   `"message": "Owner added to the Staff tab as an active admin."`
+8. Open the Sheet **Amputee Rehab Tracker - Demo Clinic** and click the new
+   **Staff** tab. Row 2 reads: blossworkflows@gmail.com, Babalwa Bam, admin,
+   yes, today's date and time, blossworkflows@gmail.com.
+9. Back in the editor, choose `testStaffAccess` and click **Run**. The log
+   shows `"ok": true`, `"via": "staff_tab"` and `"client_id_set": true`. If
+   any of these is different, stop and send the log in the task thread.
+
+### Part D: redeploy (this is the moment the lock-down goes live)
+
+1. Click **Deploy**, then **Manage deployments**.
+2. Select the `v1 add patient` deployment and click the pencil (**Edit**).
+3. Under **Version**, choose **New version**. In **Description**, type
+   `v3 sign-in and staff list`. Click **Deploy**.
+4. Check the URL shown is the same one as in "Web app URL" above.
+
+### Part E: check it works
+
+Do all five. Check 4 needs a second Google account that is not on the
+Staff tab.
+
+1. **The URL alone shows nothing.** Paste the web app URL into Chrome's address
+   bar and press **Enter**. You see `"ok":false` and `"code":"use_post"`, and
+   no patient names.
+2. **A page on another website can still talk to the web app (CORS).** On
+   GitHub, open `backend/browser-fetch-test.html`, click **Download raw file**,
+   then open the downloaded file in Chrome and click **Send test request**.
+   You see **PASS** in green and an answer with `"code": "auth_required"`.
+3. **You can sign in.** Open
+   https://bbabalwa-tech.github.io/amputee-rehab-tracker/ and press
+   **Ctrl+F5** so Chrome doesn't use an old copy. Click
+   **Sign in with Google**, choose blossworkflows@gmail.com. The tiles and
+   table appear, and the header says "Signed in as blossworkflows@gmail.com".
+4. **Someone not on the list is refused.** Click **Sign out**, then sign in
+   with a Google account that is not on the Staff tab. The page says that
+   account "cannot use this tracker: it is not on the Staff list". The
+   **Audit Log** tab has a new row with that email and action `denied`.
+5. **Your phone.** Open the dashboard on your phone and sign in once.
+
+### If something goes wrong
+
+The Staff tab can't lock the owner out: `OWNER_EMAIL` in `Code.gs` always
+lets blossworkflows@gmail.com in, even if the Staff tab is missing or your
+row says `no`. If you still can't get in, the usual causes are: the client ID
+in `app.js` and `Code.gs` don't match, Google hasn't switched on the new
+origin yet (wait an hour and try again), or you chose a different Google
+account in the sign-in box.
+
+To undo the deployment while it is being fixed:
+
+1. In the Apps Script editor, click **Deploy**, then **Manage deployments**.
+2. Select the `v1 add patient` deployment and click the pencil (**Edit**).
+3. Under **Version**, choose the previous version (`v2 dashboard endpoint`)
+   and click **Deploy**.
+
+This turns the old version back on, which has no sign-in, so it is a stopgap
+only: the URL is open again until the fix is redeployed. Send what you saw in
+the task thread.
+
+## Adding and removing staff
+
+The **Staff** tab in the clinic's Sheet is the list of everyone who may use
+the tracker. One row per person:
+
+| Column      | What to type                                        |
+| ----------- | --------------------------------------------------- |
+| `email`     | The Google account they sign in with                |
+| `full_name` | Their name                                          |
+| `role`      | `admin` or `staff` (both can read and add, for now) |
+| `active`    | `yes` to let them in, `no` to stop them             |
+| `added_at`  | Today's date                                        |
+| `added_by`  | Your email                                          |
+
+- **To remove someone, change `active` to `no`. Never delete the row**, so the
+  record of who had access, and when, stays.
+- Keep one row per email. If an email is on two rows, that person is refused
+  until the extra row is removed, because two rows could disagree.
+- Changes work on the person's next page load. No redeploy is needed.
+
+## Testing the web app from the command line
+
+With no sign-in token, every request is refused and nothing is written.
+
+Windows (Command Prompt, not PowerShell), with `URL` replaced by the web app URL:
 
 ```
-curl -L -H "Content-Type: application/json" -d '{"full_name":"TEST Web Patient","primary_phone":"0820000001"}' "URL"
+curl -L -d "{\"action\":\"getDashboard\"}" "URL"
 ```
 
-Windows (Command Prompt, not PowerShell):
+The reply is
+`{"ok":false,"code":"auth_required","error":"Please sign in with Google to use the tracker."}`.
+`-L` matters: Google answers with a redirect to the real result, and `-L`
+tells curl to follow it.
 
-```
-curl -L -H "Content-Type: application/json" -d "{\"full_name\":\"TEST Web Patient\",\"primary_phone\":\"0820000001\"}" "URL"
-```
-
-The reply should be `{"ok":true,"patient_id":"..."}` and a new row appears in
-the Patients tab. To see a rejection, leave out `primary_phone`: the reply is
-`{"ok":false,"error":"Missing required field(s): primary_phone."}` and nothing
-is written. `-L` matters: Google answers with a redirect to the real result,
-and `-L` tells curl to follow it.
-
-When a browser page calls this URL later, send the body with
-`Content-Type: text/plain`. Apps Script can't answer the extra "may I?" check
-(a CORS preflight) that browsers make for `application/json`, so that request
-would fail in the browser even though curl works.
-
-## Testing the dashboard (GET)
-
-Do all three after every redeploy. Each one should show the same numbers.
-
-**Check 1: in the browser**
-
-1. Open Chrome.
-2. Paste the web app URL into the address bar and press **Enter**.
-3. You should see text starting with `{"ok":true,"total_active_patients":`.
-   If you see a Google sign-in page or "Script function not found: doGet",
-   the new version is not deployed yet: redo steps 7 to 9 of the
-   redeploy section.
-
-**Check 2: from the command line**
-
-1. Press the **Windows** key, type `cmd`, and open **Command Prompt**.
-2. Type the line below, with `URL` replaced by the web app URL, and press
-   **Enter**:
-
-```
-curl -L "URL"
-```
-
-3. You should see the same `{"ok":true,...}` text as in the browser.
-
-**Check 3: from another web page (CORS)**
-
-This proves a page on a different website (like the GitHub Pages dashboard)
-is allowed to read the answer.
-
-1. On GitHub, open `backend/browser-fetch-test.html` and click
-   **Download raw file** (the down arrow, top right of the code).
-2. Open your **Downloads** folder, right-click `browser-fetch-test.html`, and
-   choose **Open with**, then **Google Chrome**. The address bar starts with
-   `file:///`.
-3. The web app URL is already filled in. Click **Fetch dashboard data**.
-4. You should see **PASS** in green and the dashboard numbers below it.
-5. If you see **FAIL** in red, press **F12**, click the **Console** tab, and
-   copy the red message into the task thread.
-
-Why this works: browsers only let a page read an answer from another website
-if that website allows it (a rule called CORS). Apps Script can't add that
-permission in our code, but Google's servers add it to web app answers when
-access is "Anyone". The page has to make a plain GET with no extra headers,
-which is what `fetch(url)` does.
+Adding a test patient now happens with `testAddPatient` in the Apps Script
+editor (it runs inside your account, so it needs no token).
 
 ## Running the offline tests
 
-These check the dashboard counting on your own computer with made-up rows. No
-Google account or internet is needed. They need Node.js 18 or newer.
+These check the dashboard counting and the sign-in rules on your own computer
+with made-up rows. No Google account or internet is needed. They need Node.js
+18 or newer.
 
 1. Open **Command Prompt** in the repo folder.
 2. Run:
 
 ```
-node --test backend/tests/dashboard.test.js
+npm test
 ```
 
-3. The last lines should say `# pass 12` and `# fail 0`.
+3. The last lines should say `# pass 31` and `# fail 0`.
 
 ## Security
 
-With **Who has access: Anyone**, the URL accepts requests from anyone on the
-internet with no sign-in, and every row it writes says it was created by
-blossworkflows@gmail.com. Since the dashboard endpoint, anyone with the URL
-can also read the names, phone numbers and practitioners of every patient with
-an overdue follow-up. Dashboard reads are not written to the Audit Log yet.
-Use fake patients only until this is closed. This is tracked as
-[GitHub issue #3](https://github.com/bbabalwa-tech/amputee-rehab-tracker/issues/3).
+- Every request needs a Google sign-in token. The backend asks Google to
+  confirm the token is genuine, not expired, has a verified email, and was
+  made for this tracker's client ID. Then it checks the email is active on
+  the Staff tab.
+- The web app still runs as the owner ("Execute as: Me") with access set to
+  "Anyone". "Anyone" is needed so the dashboard page can reach it; the token
+  check is what keeps people out.
+- `created_by` on new patients and `user_email` in the Audit Log now record
+  the signed-in staff member, not the owner.
+- Refused sign-ins from real Google accounts are written to the Audit Log as
+  `denied`. Requests with no token or a fake one are refused without a log
+  row, so nobody can fill the Sheet with junk rows.
+- Dashboard reads are not written to the Audit Log yet (planned for V2).
+- Still use fake patients only until the POPIA steps in section 5 of the V1
+  build spec are done, starting with a signed Operator Agreement.
