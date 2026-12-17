@@ -1,0 +1,391 @@
+/*
+ * Amputee Rehab Tracker: dashboard styles
+ *
+ * Plain CSS, no framework. Colours are set once as variables at the top so
+ * the palette can be changed in one place. Every text colour below has been
+ * picked to pass the WCAG AA contrast level (4.5 to 1) on its background.
+ *
+ * Layout is "mobile first": the base rules are for a phone, and the
+ * @media (min-width: ...) blocks add the wider layouts.
+ */
+
+:root {
+  --colour-text: #1f2933;
+  --colour-text-muted: #52606d;
+  --colour-page: #f5f5f2;
+  --colour-surface: #ffffff;
+  --colour-border: #d9dcdf;
+  --colour-header: #1f3a4d;
+  --colour-header-text: #ffffff;
+  --colour-header-muted: #d3dde4;
+  --colour-link: #1d5c8c;
+  --colour-focus: #f2b632;
+
+  --colour-amber: #8a5300;
+  --colour-amber-bar: #d08a1e;
+  --colour-red: #b3261e;
+  --colour-red-bar: #b3261e;
+  --colour-dark-red: #6e1410;
+
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --radius: 4px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--colour-text);
+  background: var(--colour-page);
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--colour-link);
+}
+
+/* A thick, high-visibility outline for keyboard users. */
+a:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--colour-focus);
+  outline-offset: 2px;
+}
+
+.container {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 0 1rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Header                                                              */
+/* ------------------------------------------------------------------ */
+.site-header {
+  background: var(--colour-header);
+  color: var(--colour-header-text);
+}
+
+.site-header-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  padding-top: 1rem;
+  padding-bottom: 1rem;
+}
+
+.product-name {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.tenant {
+  text-align: left;
+}
+
+@media (min-width: 40rem) {
+  .tenant {
+    text-align: right;
+  }
+}
+
+.tenant-name {
+  font-weight: 600;
+}
+
+.last-updated {
+  font-size: 0.875rem;
+  color: var(--colour-header-muted);
+}
+
+/* ------------------------------------------------------------------ */
+/* Main content                                                        */
+/* ------------------------------------------------------------------ */
+.page-content {
+  padding-top: 2rem;
+  padding-bottom: 3rem;
+}
+
+h1 {
+  margin: 0 0 1.5rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+h2 {
+  margin: 2.5rem 0 1rem;
+  font-size: 1.25rem;
+}
+
+/* Loading and error messages */
+.status {
+  padding: 1rem 1.25rem;
+  background: var(--colour-surface);
+  border: 1px solid var(--colour-border);
+  border-radius: var(--radius);
+}
+
+.status-error {
+  border-left: 6px solid var(--colour-red-bar);
+}
+
+.status-error p + p {
+  margin-top: 0.5rem;
+}
+
+.status-title {
+  font-weight: 700;
+}
+
+.button {
+  margin-top: 1rem;
+  padding: 0.6rem 1.25rem;
+  font: inherit;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--colour-header);
+  border: 0;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.button:hover {
+  background: #142a39;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tiles: one column on a phone, two on a tablet, four on a laptop     */
+/* ------------------------------------------------------------------ */
+.tiles {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tile {
+  padding: 1.25rem;
+  background: var(--colour-surface);
+  border: 1px solid var(--colour-border);
+  border-top: 6px solid var(--colour-text-muted);
+  border-radius: var(--radius);
+}
+
+.tile-number {
+  font-size: 2.5rem;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-label {
+  margin-top: 0.25rem;
+  color: var(--colour-text-muted);
+}
+
+.tile-note {
+  margin-top: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+/* The tone classes set the colour of the top bar and the big number. */
+.tone-neutral {
+  border-top-color: var(--colour-text-muted);
+}
+
+.tone-amber {
+  border-top-color: var(--colour-amber-bar);
+}
+
+.tone-amber .tile-number {
+  color: var(--colour-amber);
+}
+
+.tone-red {
+  border-top-color: var(--colour-red-bar);
+}
+
+.tone-red .tile-number,
+.tone-red .tile-note {
+  color: var(--colour-red);
+}
+
+@media (min-width: 40rem) {
+  .tiles {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (min-width: 64rem) {
+  .tiles {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Overdue table                                                       */
+/* On a phone each row becomes a small card, with the column name      */
+/* shown beside each value. From tablet width up it is a normal table. */
+/* ------------------------------------------------------------------ */
+.empty-message {
+  padding: 1rem 1.25rem;
+  background: var(--colour-surface);
+  border: 1px solid var(--colour-border);
+  border-radius: var(--radius);
+}
+
+.overdue-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.overdue-table thead {
+  /* Hidden on a phone but still read out by screen readers. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.overdue-table tr {
+  display: block;
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  background: var(--colour-surface);
+  border: 1px solid var(--colour-border);
+  border-radius: var(--radius);
+}
+
+.overdue-table td {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.35rem 0;
+  text-align: right;
+}
+
+.overdue-table td::before {
+  content: attr(data-label);
+  font-weight: 600;
+  color: var(--colour-text-muted);
+  text-align: left;
+}
+
+/* The name leads each card, so it gets no label and a larger size. */
+.overdue-table td:first-child {
+  font-size: 1.125rem;
+  font-weight: 700;
+  text-align: left;
+}
+
+.overdue-table td:first-child::before {
+  content: none;
+}
+
+@media (min-width: 48rem) {
+  .overdue-table {
+    background: var(--colour-surface);
+    border: 1px solid var(--colour-border);
+  }
+
+  .overdue-table thead {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+  }
+
+  .overdue-table tr {
+    display: table-row;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .overdue-table th,
+  .overdue-table td {
+    display: table-cell;
+    padding: 0.75rem 1rem;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--colour-border);
+  }
+
+  .overdue-table th {
+    font-size: 0.875rem;
+    color: var(--colour-text-muted);
+    background: var(--colour-page);
+  }
+
+  .overdue-table td::before {
+    content: none;
+  }
+
+  .overdue-table td:first-child {
+    font-size: 1rem;
+    font-weight: 600;
+  }
+
+  .overdue-table .numeric {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .overdue-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+}
+
+/* Tier badges */
+.badge {
+  display: inline-block;
+  padding: 0.1rem 0.6rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  border-radius: 999px;
+}
+
+.badge-overdue {
+  background: var(--colour-red);
+}
+
+.badge-in-trouble {
+  background: var(--colour-dark-red);
+}
+
+/* ------------------------------------------------------------------ */
+/* Footer                                                              */
+/* ------------------------------------------------------------------ */
+.site-footer {
+  padding: 1.5rem 0 2rem;
+  font-size: 0.875rem;
+  color: var(--colour-text-muted);
+  border-top: 1px solid var(--colour-border);
+}
+
+/* Anything with the hidden attribute stays hidden, even if a display rule
+   above would otherwise show it. */
+[hidden] {
+  display: none !important;
+}
