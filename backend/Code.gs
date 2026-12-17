@@ -277,7 +277,7 @@ function doPost(e) {
  * it to web app answers when access is set to "Anyone". The page must make a
  * plain GET with no extra headers, which is what fetch(url) does by default.
  */
-function doGet(e) {
+function doGet() {
   return jsonOutput_(getDashboardData());
 }
 
