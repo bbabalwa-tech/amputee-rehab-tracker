@@ -1,30 +1,46 @@
 /**
  * Amputee Rehab Tracker: dashboard page
  *
- * Runs in the browser. On page load it asks the Apps Script web app for the
- * dashboard numbers (doGet in backend/Code.gs), then fills in the four tiles
- * and the "Patients needing contact" table.
+ * Runs in the browser. The person first signs in with Google. The page then
+ * sends their Google sign-in token to the Apps Script web app (doPost in
+ * backend/Code.gs), which checks the token and the Staff tab and answers with
+ * the dashboard numbers. The page fills in the four tiles and the "Patients
+ * needing contact" table.
  *
  * What is in this file:
- *   Settings              which clinic's web app to read, and the clinic name
+ *   Settings              which clinic's web app to read, the clinic name, the sign-in client ID
+ *   startSignIn()         loads Google's sign-in library and shows the sign-in button
  *   loadDashboard()       shows "loading", fetches the data, then shows it or an error
  *   fetchDashboardData()  the network call, with clear error messages
  *   renderDashboard()     puts the numbers and rows on the page
  *   format and helper functions
  *
- * Safety note: every value from the server is put on the page with
- * textContent, never innerHTML. A name typed as "<script>..." is shown as
- * plain text and never runs as code.
+ * Safety notes:
+ *  - Every value from the server is put on the page with textContent, never
+ *    innerHTML. A name typed as "<script>..." is shown as plain text and
+ *    never runs as code.
+ *  - The sign-in token is kept only in this page's memory (the idToken
+ *    variable). It is not saved anywhere, so closing or reloading the page
+ *    signs the person out of the tracker.
  */
 "use strict";
 
 // ---------------------------------------------------------------------------
 // 1. Settings for this clinic
 // ---------------------------------------------------------------------------
-// To point this page at another clinic, change these two lines.
+// To point this page at another clinic, change these lines.
 const DASHBOARD_URL =
   "https://script.google.com/macros/s/AKfycbykOMc83_OLwWxSQ08WNI5Sa8nCEmotZocJBBR0xF52AyLRUGMXaAb2xNynhrsY3zez5w/exec";
 const TENANT_NAME = "Demo Clinic";
+
+// The OAuth client ID from Google Cloud (see backend/DEPLOYMENT.md). It is
+// not a secret. It must be the same value as CONFIG.GOOGLE_CLIENT_ID in
+// backend/Code.gs. While it is empty, the page explains that sign-in is not
+// set up and shows no button.
+const GOOGLE_CLIENT_ID = "";
+
+// Google's sign-in library ("Google Identity Services").
+const GOOGLE_SIGN_IN_LIBRARY = "https://accounts.google.com/gsi/client";
 
 // Success rate colours, in percent: 80 and up is neutral, 60 to 79 amber,
 // below 60 red.
@@ -32,7 +48,8 @@ const SUCCESS_RATE_GOOD_FROM = 80;
 const SUCCESS_RATE_FAIR_FROM = 60;
 
 // Stop waiting for the web app after 30 seconds. Apps Script can take a few
-// seconds to wake up, so this is deliberately generous.
+// seconds to wake up, and it now also asks Google to check the sign-in, so
+// this is deliberately generous.
 const REQUEST_TIMEOUT_MS = 30000;
 
 const MONTH_NAMES = [
@@ -50,40 +67,127 @@ const MONTH_NAMES = [
   "Dec",
 ];
 
+// The signed-in person's Google ID token, or null when nobody is signed in.
+let idToken = null;
+
 // ---------------------------------------------------------------------------
-// 2. Start up
+// 2. Start up and sign-in
 // ---------------------------------------------------------------------------
 document.getElementById("tenant-name").textContent = TENANT_NAME;
-document.getElementById("retry-button").addEventListener("click", loadDashboard);
-loadDashboard();
+document.getElementById("retry-button").addEventListener("click", retry);
+document.getElementById("sign-out-button").addEventListener("click", signOut);
+startSignIn();
+
+/**
+ * Loads Google's sign-in library. When it has loaded, shows the
+ * "Sign in with Google" button. Nothing happens until the person presses it:
+ * no automatic pop-up and no automatic redirect.
+ */
+function startSignIn() {
+  if (!GOOGLE_CLIENT_ID) {
+    showError("Sign-in is not set up yet: GOOGLE_CLIENT_ID at the top of app.js is empty.", false);
+    return;
+  }
+  showLoading("Loading Google sign-in...");
+  const script = document.createElement("script");
+  script.src = GOOGLE_SIGN_IN_LIBRARY;
+  script.async = true;
+  script.onload = setUpSignInButton;
+  script.onerror = () =>
+    showError(
+      "Google sign-in could not load. Check your internet connection, then try again.",
+      true
+    );
+  document.head.appendChild(script);
+}
+
+function setUpSignInButton() {
+  google.accounts.id.initialize({
+    client_id: GOOGLE_CLIENT_ID,
+    callback: handleSignIn,
+    auto_select: false, // never sign someone in without them pressing the button
+    cancel_on_tap_outside: true,
+  });
+  // Show the panel first: Google draws the button at the wrong size inside
+  // something hidden.
+  showSignedOut("");
+  google.accounts.id.renderButton(document.getElementById("google-sign-in-button"), {
+    type: "standard",
+    theme: "outline",
+    size: "large",
+    text: "signin_with", // the button reads "Sign in with Google"
+  });
+}
+
+/** Google calls this after the person signs in. response.credential is the ID token. */
+function handleSignIn(response) {
+  idToken = response.credential;
+  loadDashboard();
+}
+
+/** Forgets the token and shows the sign-in button again. */
+function signOut() {
+  if (window.google && google.accounts) {
+    // Stops Google picking this account automatically next time.
+    google.accounts.id.disableAutoSelect();
+  }
+  showSignedOut("You have signed out.");
+}
+
+/** The error panel's "Try again" button: goes back to whichever step failed. */
+function retry() {
+  if (!window.google || !google.accounts) {
+    startSignIn();
+  } else if (!idToken) {
+    showSignedOut("");
+  } else {
+    loadDashboard();
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 3. Load and show the data
 // ---------------------------------------------------------------------------
 async function loadDashboard() {
-  showState("loading");
+  if (!idToken) {
+    showSignedOut("");
+    return;
+  }
+  showLoading("Loading the latest numbers...");
   try {
     const data = await fetchDashboardData();
     renderDashboard(data);
+    showAccount(data.signed_in_as);
     document.getElementById("last-updated").textContent =
       "Last updated: " + formatTimestamp(new Date());
     showState("dashboard");
   } catch (err) {
-    document.getElementById("error-message").textContent = err.message;
-    showState("error");
-    document.getElementById("retry-button").focus();
+    if (err.code === "auth_required") {
+      // Usually the token is more than an hour old. Ask them to sign in again.
+      showSignedOut(err.message);
+    } else if (err.code === "not_allowed") {
+      // A real Google account that is not on the Staff list. Show which
+      // account, so they can sign out and pick another.
+      showAccount(err.email);
+      showError(err.message, false);
+    } else {
+      showError(err.message, true);
+    }
   }
 }
 
 /**
  * Gets the dashboard JSON from the web app. Returns the data object when the
  * server says ok, and throws an Error with a message a clinic user can read
- * for anything else.
+ * for anything else. When the server refused the sign-in, the Error also
+ * carries the server's code ("auth_required" or "not_allowed") and email.
  *
- * The request is a plain GET with no extra headers, so the browser treats it
- * as a "simple request" and doesn't first send a permission check (a CORS
- * preflight) that Apps Script can't answer. The abort signal only lets us
- * stop waiting; it adds no headers.
+ * The token travels in the body of a POST. The body is a string and no
+ * headers are set, so the browser sends it as plain text and treats it as a
+ * "simple request". That matters: anything else (a JSON content type, an
+ * Authorization header) makes the browser first send a permission check (a
+ * CORS preflight) that Apps Script can't answer. The abort signal only lets
+ * us stop waiting; it adds no headers.
  */
 async function fetchDashboardData() {
   const controller = new AbortController();
@@ -91,7 +195,11 @@ async function fetchDashboardData() {
 
   let response;
   try {
-    response = await fetch(DASHBOARD_URL, { signal: controller.signal });
+    response = await fetch(DASHBOARD_URL, {
+      method: "POST",
+      body: JSON.stringify({ action: "getDashboard", id_token: idToken }),
+      signal: controller.signal,
+    });
   } catch (err) {
     if (err.name === "AbortError") {
       throw new Error("The server took too long to answer. Please try again in a minute.");
@@ -118,6 +226,12 @@ async function fetchDashboardData() {
   }
 
   if (!data || data.ok !== true) {
+    if (data && (data.code === "auth_required" || data.code === "not_allowed")) {
+      const refused = new Error(data.error);
+      refused.code = data.code;
+      refused.email = data.email;
+      throw refused;
+    }
     const reason = data && data.error ? data.error : "no reason given";
     throw new Error("The server reported a problem: " + reason);
   }
@@ -257,8 +371,47 @@ function setText(elementId, value) {
   document.getElementById(elementId).textContent = String(value);
 }
 
-/** Shows one of "loading", "error" or "dashboard" and hides the other two. */
+/** Shows the sign-in panel, with an optional message above the button. */
+function showSignedOut(message) {
+  idToken = null;
+  showAccount(null);
+  // Remove patient rows left over from a signed-in view, so nothing
+  // personal stays in the page on a shared computer.
+  document.getElementById("overdue-rows").replaceChildren();
+  const messageElement = document.getElementById("sign-in-message");
+  messageElement.textContent = message;
+  messageElement.hidden = !message;
+  document.getElementById("last-updated").textContent = "Not loaded yet";
+  showState("signed-out");
+}
+
+/** Shows the loading panel with this message. */
+function showLoading(message) {
+  document.getElementById("loading-state").textContent = message;
+  showState("loading");
+}
+
+/**
+ * Shows the error panel. canRetry decides whether the "Try again" button is
+ * shown; it is hidden when trying again could not help.
+ */
+function showError(message, canRetry) {
+  document.getElementById("error-message").textContent = message;
+  const retryButton = document.getElementById("retry-button");
+  retryButton.hidden = !canRetry;
+  showState("error");
+  if (canRetry) retryButton.focus();
+}
+
+/** Shows "Signed in as ..." and the Sign out button, or hides them for null. */
+function showAccount(email) {
+  document.getElementById("account").hidden = !email;
+  document.getElementById("account-email").textContent = email ? "Signed in as " + email : "";
+}
+
+/** Shows one of "signed-out", "loading", "error" or "dashboard" and hides the rest. */
 function showState(state) {
+  document.getElementById("signed-out-state").hidden = state !== "signed-out";
   document.getElementById("loading-state").hidden = state !== "loading";
   document.getElementById("error-state").hidden = state !== "error";
   document.getElementById("dashboard").hidden = state !== "dashboard";

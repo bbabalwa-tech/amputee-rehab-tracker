@@ -17,6 +17,12 @@
         <div class="tenant">
           <p class="tenant-name" id="tenant-name"></p>
           <p class="last-updated" id="last-updated">Not loaded yet</p>
+          <div class="account" id="account" hidden>
+            <p class="account-email" id="account-email"></p>
+            <button type="button" class="button button-on-dark" id="sign-out-button">
+              Sign out
+            </button>
+          </div>
         </div>
       </div>
     </header>
@@ -24,8 +30,16 @@
     <main class="container page-content">
       <h1>Dashboard</h1>
 
-      <!-- Only one of these three blocks shows at a time: loading, error or the dashboard. -->
-      <p class="status" id="loading-state" role="status">Loading the latest numbers...</p>
+      <!-- Only one of these four blocks shows at a time: signed out, loading, error or the dashboard. -->
+      <div class="status" id="signed-out-state" hidden>
+        <p class="status-title">Sign in to see the dashboard.</p>
+        <p>Use the Google account your clinic added to the tracker's Staff list.</p>
+        <p class="sign-in-message" id="sign-in-message" role="status" hidden></p>
+        <!-- Google draws its "Sign in with Google" button inside this box. -->
+        <div class="sign-in-button" id="google-sign-in-button"></div>
+      </div>
+
+      <p class="status" id="loading-state" role="status">Loading...</p>
 
       <div class="status status-error" id="error-state" role="alert" hidden>
         <p class="status-title">The dashboard could not load.</p>
@@ -82,8 +96,8 @@
     <footer class="site-footer">
       <div class="container">
         <p>
-          Demo data only. This page is public, so never enter a real patient's details until access
-          control is in place.
+          Demo data only. Sign-in is now required, but never enter a real patient's details until
+          the POPIA steps in the V1 build spec are done, starting with a signed Operator Agreement.
         </p>
       </div>
     </footer>
