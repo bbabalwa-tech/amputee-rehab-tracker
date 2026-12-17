@@ -77,7 +77,7 @@ test("2. a mix of due soon, overdue, in trouble and completed follow-ups", () =>
   const patients = [
     ["p1", "Alice", "0820000001", "active", "Dr A"],
     ["p2", "Bongi", "0820000002", "active", "Dr B"],
-    ["p3", "Chris", "0820000003", "inactive", "Dr A"],
+    ["p3", "Chris", "0820000003", "active", "Dr A"],
   ];
   const followups = [
     followup("f1", "p1", 0, ""), // due today: due soon
@@ -91,7 +91,7 @@ test("2. a mix of due soon, overdue, in trouble and completed follow-ups", () =>
     followup("f9", "p1", 3, "yes", 0), // done early: not due soon
   ];
   const data = dashboardFor(patients, followups);
-  assert.equal(data.total_active_patients, 2);
+  assert.equal(data.total_active_patients, 3);
   assert.equal(data.due_soon, 3);
   assert.equal(data.overdue_count, 2, "overdue includes the in-trouble one");
   assert.equal(data.in_trouble_count, 1);
@@ -206,7 +206,7 @@ test("7. late at night in South Africa still counts as the South African date", 
   assert.equal(justAfterMidnight.overdue_count, 1, "on the 18th, 10 Dec is 8 days late");
 });
 
-test("8. rows: blank rows skipped, headers trimmed, unknown patient still listed", () => {
+test("8. rows: blank rows skipped, headers trimmed, status ignores capitals and spaces", () => {
   const code = loadCode({
     now: NOW,
     tabs: {
@@ -224,14 +224,41 @@ test("8. rows: blank rows skipped, headers trimmed, unknown patient still listed
 
   const data = dashboardFor(
     [["p1", "Alice", "0820000001", " Active", "Dr A"]],
-    [followup("a", "ghost", -9, "")]
+    [followup("a", "p1", -9, "")]
   );
-  assert.equal(data.total_active_patients, 1, "status match ignores spaces and capitals");
-  assert.equal(data.overdue_patients[0].patient_id, "ghost");
-  assert.equal(data.overdue_patients[0].full_name, "");
+  assert.equal(data.total_active_patients, 1);
+  assert.equal(data.overdue_count, 1);
 });
 
-test("9. seeded Demo Clinic data on 17 Dec 2026 gives the expected numbers", () => {
+test("9. only active patients' follow-ups reach the queues and the table", () => {
+  const patients = [
+    ["p1", "Alice", "0820000001", "active", "Dr A"],
+    ["p2", "Bongi", "0820000002", "deceased", "Dr B"],
+    ["p3", "Chris", "0820000003", "inactive", "Dr A"],
+    ["p4", "Dineo", "0820000004", "lost_to_follow_up", "Dr B"],
+    ["p5", "Eli", "0820000005", "", "Dr A"],
+  ];
+  const followups = [];
+  ["p1", "p2", "p3", "p4", "p5", "ghost"].forEach((id) => {
+    followups.push(followup(id + "-due", id, 2, "")); // due soon
+    followups.push(followup(id + "-late", id, -10, "")); // overdue
+    followups.push(followup(id + "-old", id, -40, "no", -2)); // in trouble, tried 2 days ago
+  });
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.total_active_patients, 1);
+  assert.equal(data.due_soon, 1, "only Alice's");
+  assert.equal(data.overdue_count, 2, "only Alice's two");
+  assert.equal(data.in_trouble_count, 1);
+  assert.deepEqual(
+    data.overdue_patients.map((r) => r.full_name),
+    ["Alice", "Alice"],
+    "no deceased, inactive, lost, blank-status or unknown patient in the table"
+  );
+  // The success rate still counts all 6 attempts made in the last 30 days.
+  assert.equal(data.contact_success_rate_30d, 0);
+});
+
+test("10. seeded Demo Clinic data on 17 Dec 2026 gives the expected numbers", () => {
   const followups = fixture.Followups.map((row, i) => {
     if (i === 0) return row;
     const copy = row.slice();
@@ -259,7 +286,7 @@ test("9. seeded Demo Clinic data on 17 Dec 2026 gives the expected numbers", () 
   );
 });
 
-test("10. doGet answers with JSON, and a missing tab gives a clear error", () => {
+test("11. doGet answers with JSON, and a missing tab gives a clear error", () => {
   const code = loadCode({
     now: NOW,
     tabs: { Patients: [PATIENT_HEADERS], Followups: [FOLLOWUP_HEADERS] },
@@ -275,7 +302,7 @@ test("10. doGet answers with JSON, and a missing tab gives a clear error", () =>
   assert.deepEqual(errorBody, { ok: false, error: 'Tab "Followups" was not found in the spreadsheet.' });
 });
 
-test("11. addPatient still writes by header name after the refactor", () => {
+test("12. addPatient still writes by header name after the refactor", () => {
   const code = loadCode({
     now: NOW,
     tabs: {

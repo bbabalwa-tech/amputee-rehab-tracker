@@ -123,6 +123,11 @@ function addPatient(patientData) {
  * "Open" below means a follow-up whose contact_successful is not "yes"
  * (blank, "no" and "partial" all count as still open).
  *
+ * Only ACTIVE patients' follow-ups go into due soon, overdue, in trouble and
+ * the overdue table. A patient marked inactive, deceased or
+ * lost_to_follow_up never appears there, so nobody is asked to phone them or
+ * their family. The success rate still counts every attempt that was made.
+ *
  * @return {Object} { ok: true, total_active_patients, due_soon, overdue_count,
  *   in_trouble_count, contact_success_rate_30d, overdue_patients,
  *   generated_at } or { ok: false, error: "..." }
@@ -163,9 +168,7 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
     if (id) patientsById[id] = p;
   });
 
-  const totalActive = patients.filter(function (p) {
-    return cleanText_(p.status).toLowerCase() === "active";
-  }).length;
+  const totalActive = patients.filter(isActive_).length;
 
   let dueSoon = 0;
   let overdue = 0;
@@ -188,8 +191,12 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
       }
     }
 
-    // The three queues only look at open follow-ups with a scheduled date.
+    // The three queues only look at open follow-ups with a scheduled date,
+    // for patients who are active. A follow-up whose patient_id matches no
+    // patient is left out too, because we can't tell if they are active.
     if (successful) return;
+    const patient = patientsById[cleanText_(f.patient_id)];
+    if (!patient || !isActive_(patient)) return;
     const scheduled = toDayNumber_(f.scheduled_date, sheetTimeZone);
     if (scheduled === null) return;
     const daysLate = today - scheduled; // negative means still in the future
@@ -201,7 +208,6 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
       overdue++; // in-trouble follow-ups are counted here too
       const troubled = daysLate > DASHBOARD.IN_TROUBLE_AFTER_DAYS;
       if (troubled) inTrouble++;
-      const patient = patientsById[cleanText_(f.patient_id)] || {};
       overdueRows.push({
         patient_id: cleanText_(f.patient_id),
         full_name: cleanText_(patient.full_name),
@@ -397,6 +403,11 @@ function getRowsAsObjects_(sheet) {
     rows.push(record);
   });
   return rows;
+}
+
+/** True when a patient's status is "active" (capitals and spaces ignored). */
+function isActive_(patient) {
+  return cleanText_(patient.status).toLowerCase() === "active";
 }
 
 /** Wraps any result as a JSON web answer. Used by doGet and doPost. */

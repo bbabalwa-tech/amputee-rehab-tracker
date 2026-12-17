@@ -194,7 +194,7 @@ Google account or internet is needed. They need Node.js 18 or newer.
 node --test backend/tests/dashboard.test.js
 ```
 
-3. The last lines should say `# pass 11` and `# fail 0`.
+3. The last lines should say `# pass 12` and `# fail 0`.
 
 ## Security
 
