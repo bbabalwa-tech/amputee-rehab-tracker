@@ -175,6 +175,13 @@ function makeDocument() {
     listeners: {},
     addEventListener: FakeNode.prototype.addEventListener,
   };
+  // The browser's "new Option(text, value)", which makes one <option> for a <select>.
+  doc.Option = function Option(text, value) {
+    const option = new FakeNode(doc, "option");
+    option.textContent = text;
+    option.value = value === undefined ? text : value;
+    return option;
+  };
   doc.documentElement = new FakeNode(doc, "html");
   doc.head = doc.documentElement.appendChild(new FakeNode(doc, "head"));
   doc.body = doc.documentElement.appendChild(new FakeNode(doc, "body"));

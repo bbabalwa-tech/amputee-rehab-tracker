@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en-ZA">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Ask search engines not to list this page: it shows a patient's details. -->
+    <meta name="robots" content="noindex, nofollow" />
+    <!-- The title stays general on purpose: browser history and tab lists
+         would otherwise keep the patient's name. -->
+    <title>Patient record: Amputee Rehab Tracker</title>
+    <link rel="stylesheet" href="style.css" />
+    <!-- defer: run the scripts after the page below has been read, in this order.
+         shared.js holds what this page shares with the dashboard. -->
+    <script src="shared.js" defer></script>
+    <script src="patient.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container site-header-inner">
+        <p class="product-name">Amputee Rehab Tracker</p>
+        <div class="tenant">
+          <p class="tenant-name" id="tenant-name"></p>
+          <p class="last-updated" id="last-updated">Not loaded yet</p>
+          <div class="account" id="account" hidden>
+            <p class="account-email" id="account-email"></p>
+            <button type="button" class="button button-on-dark" id="sign-out-button">
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="container page-content">
+      <p class="back-link-row">
+        <a class="back-link" href="index.html">&larr; Back to dashboard</a>
+      </p>
+
+      <!-- Only one of these four blocks shows at a time: signed out, loading, error or the record. -->
+      <div class="status" id="signed-out-state" hidden>
+        <p class="status-title">Sign in to see this patient's record.</p>
+        <p>Use the Google account your clinic added to the tracker's Staff list.</p>
+        <p class="sign-in-message" id="sign-in-message" role="status" hidden></p>
+        <!-- Google draws its "Sign in with Google" button inside this box. -->
+        <div class="sign-in-button" id="google-sign-in-button"></div>
+      </div>
+
+      <div class="status status-loading" id="loading-state" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <p id="loading-message">Loading...</p>
+      </div>
+
+      <div class="status status-error" id="error-state" role="alert" hidden>
+        <p class="status-title" id="error-title">The patient record could not load.</p>
+        <p id="error-message"></p>
+        <button type="button" class="button" id="retry-button">Try again</button>
+      </div>
+
+      <div id="patient-record" hidden>
+        <!-- Summary card: who this is, their status, and who to phone. -->
+        <section class="summary-card" aria-labelledby="patient-name">
+          <div class="summary-top">
+            <div class="summary-name" id="summary-name">
+              <h1 class="patient-name" id="patient-name"></h1>
+            </div>
+            <div class="summary-status" id="summary-status"></div>
+          </div>
+          <dl class="summary-contacts" id="summary-contacts"></dl>
+        </section>
+
+        <!-- Patient details: every other column of the Patients tab. -->
+        <section class="details-card" aria-labelledby="details-heading">
+          <h2 id="details-heading">Patient details</h2>
+          <div class="details-grid" id="details-grid"></div>
+        </section>
+
+        <!-- Follow-up history, newest first, then the form to add one. -->
+        <section class="history-card" aria-labelledby="history-heading">
+          <h2 id="history-heading">Follow-up history</h2>
+          <p class="empty-message" id="no-followups-message" hidden>
+            No follow-ups yet. Add the first one below.
+          </p>
+          <ol class="timeline" id="timeline"></ol>
+
+          <form class="followup-form" id="followup-form" novalidate>
+            <h3 class="followup-form-title">Add a follow-up</h3>
+            <p class="form-hint">
+              To plan a contact, pick its date and type. If you have already spoken to them, also
+              choose how the contact went.
+            </p>
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="new-scheduled-date">Scheduled date</label>
+                <!-- patient.js puts the date box and its "Pick date" button here. -->
+                <div id="new-scheduled-date-slot"></div>
+                <p class="field-error" id="new-scheduled-date-error" hidden></p>
+              </div>
+              <div class="form-field">
+                <label for="new-followup-type">Follow-up type</label>
+                <select id="new-followup-type" class="input" required></select>
+              </div>
+              <div class="form-field">
+                <label for="new-contact-successful">How did the contact go? (optional)</label>
+                <select id="new-contact-successful" class="input"></select>
+              </div>
+              <div class="form-field">
+                <label for="new-contact-method">Contact method (optional)</label>
+                <select id="new-contact-method" class="input"></select>
+              </div>
+              <div class="form-field form-field-wide">
+                <label for="new-notes">Notes (optional)</label>
+                <textarea id="new-notes" class="input" rows="3" maxlength="2000"></textarea>
+              </div>
+            </div>
+            <p class="field-error" id="followup-form-error" role="alert" hidden></p>
+            <button type="submit" class="action-button button-primary" id="add-followup-button">
+              <span class="action-label">Add follow-up</span>
+            </button>
+          </form>
+        </section>
+      </div>
+    </main>
+
+    <!-- One message at a time slides up here after a save. -->
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <footer class="site-footer">
+      <div class="container">
+        <p>
+          Demo data only. Sign-in is now required, but never enter a real patient's details until
+          the POPIA steps in the V1 build spec are done, starting with a signed Operator Agreement.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

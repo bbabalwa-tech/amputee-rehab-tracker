@@ -275,7 +275,10 @@ test("followups 8. a request with no action still adds a patient, as before", ()
   // An action that is not on the list is still refused.
   const unknown = post(code, { action: "deleteFollowup" });
   assert.equal(unknown.code, "bad_request");
-  assert.equal(unknown.error, 'Unknown action. Use "getDashboard", "addPatient" or "addFollowup".');
+  assert.equal(
+    unknown.error,
+    'Unknown action. Use "getDashboard", "addPatient", "addFollowup", "getPatient" or "updatePatient".'
+  );
 });
 
 test("followups 9. required fields, date shape, and a contact without its date are refused", () => {

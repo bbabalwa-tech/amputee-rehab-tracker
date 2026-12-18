@@ -8,7 +8,8 @@
  *
  * Which code runs where, and so which built-in names ("globals") it may use:
  *   backend/Code.gs       Google's Apps Script servers: only the Apps Script services
- *   app.js                a web browser, plus Google's sign-in library
+ *   shared.js             a web browser, plus Google's sign-in library
+ *   app.js, patient.js    a web browser, plus the functions shared.js defines
  *   backend/tests/, and
  *   this file             Node.js, on a developer's computer or on GitHub Actions
  *
@@ -30,6 +31,32 @@ const APPS_SCRIPT_GLOBALS = {
   // The Sheets API advanced service, switched on in backend/appsscript.json.
   Sheets: "readonly",
 };
+
+// The names shared.js defines for the page scripts that load after it
+// (app.js and patient.js). Every page loads shared.js first; see the
+// <script> tags in index.html and patient.html.
+const SHARED_GLOBALS = Object.fromEntries(
+  [
+    "startPage",
+    "postToServer",
+    "showLoading",
+    "showState",
+    "showAccount",
+    "showError",
+    "showLoadError",
+    "showToast",
+    "makeActionButton",
+    "setBusy",
+    "makePhoneLink",
+    "patientPageUrl",
+    "setText",
+    "formatFollowupType",
+    "formatDate",
+    "formatTimestamp",
+    "plural",
+    "todayInSouthAfrica",
+  ].map((name) => [name, "readonly"])
+);
 
 module.exports = [
   // ESLint's recommended rules, for every file listed below.
@@ -62,14 +89,31 @@ module.exports = [
     },
   },
 
-  // app.js runs in the browser. It also uses Google's sign-in library, which
-  // it loads at run time and which then creates the global "google".
+  // shared.js runs in the browser. It loads Google's sign-in library at run
+  // time, which then creates the global "google". Its top-level functions
+  // are used by the page scripts loaded after it, so ones that look unused
+  // here are not.
   {
-    files: ["app.js"],
+    files: ["shared.js"],
     languageOptions: {
       globals: {
         ...globals.browser,
         google: "readonly",
+      },
+    },
+    rules: {
+      "no-unused-vars": ["error", { vars: "local" }],
+    },
+  },
+
+  // app.js (the dashboard) and patient.js (the patient record page) run in
+  // the browser after shared.js.
+  {
+    files: ["app.js", "patient.js"],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+        ...SHARED_GLOBALS,
       },
     },
   },

@@ -19,10 +19,11 @@ const path = require("path");
 const vm = require("vm");
 const { makeDocument, click, pressKey } = require("./fake-dom");
 
+const SHARED_PATH = path.join(__dirname, "..", "..", "shared.js");
 const APP_PATH = path.join(__dirname, "..", "..", "app.js");
 
 /**
- * Loads app.js into a sandbox with a fresh pretend page and returns the
+ * Loads shared.js and app.js into a sandbox with a fresh pretend page and returns the
  * sandbox, to reach its functions, and the page's document. setTimeout is
  * replaced by a list the test can run on demand (timers.flush()), so a test
  * never has to wait for real time to pass.
@@ -40,12 +41,15 @@ function loadPage() {
   const sandbox = vm.createContext({
     window: {},
     document,
+    Option: document.Option,
     setTimeout: (callback) => {
       timers.pending.push(callback);
       return timers.pending.length;
     },
     clearTimeout: () => {},
   });
+  // The same order as the <script> tags in index.html: shared.js first.
+  vm.runInContext(fs.readFileSync(SHARED_PATH, "utf8"), sandbox, { filename: "shared.js" });
   vm.runInContext(fs.readFileSync(APP_PATH, "utf8"), sandbox, { filename: "app.js" });
   return { page: sandbox, document, timers };
 }

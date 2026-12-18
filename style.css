@@ -1,5 +1,6 @@
 /*
- * Amputee Rehab Tracker: dashboard styles
+ * Amputee Rehab Tracker: styles for the dashboard (index.html) and the
+ * patient record page (patient.html)
  *
  * Plain CSS, no framework. Colours are set once as variables at the top so
  * the palette can be changed in one place. Every text colour below has been
@@ -909,9 +910,487 @@ h2 {
 
   .tile-button:hover,
   .action-button:hover:not(:disabled),
+  .action-button.button-primary:hover:not(:disabled),
   .action-button:focus-visible {
     transform: none;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Patient record page (patient.html)                                  */
+/* It reuses the dashboard's colours, cards, buttons and motion, so it */
+/* reads as a sibling of the dashboard, not a new design.              */
+/* ------------------------------------------------------------------ */
+
+/* The spinner shown while a page loads. */
+.status-loading {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.status-loading p {
+  margin: 0;
+}
+
+.spinner {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 3px solid var(--colour-border);
+  border-top-color: var(--colour-header);
+  border-radius: 50%;
+  animation: spin 800ms linear infinite;
+}
+
+.back-link-row {
+  margin: 0 0 1rem;
+}
+
+.back-link {
+  display: inline-block;
+  padding: 0.35rem 0; /* a taller target for a thumb */
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.back-link:hover {
+  text-decoration: underline;
+}
+
+/* The patient's name in the dashboard table and detail panel. */
+.patient-link {
+  font-weight: inherit;
+  color: var(--colour-link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+.patient-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+/* The three cards share the dashboard's card look. */
+.summary-card,
+.details-card,
+.history-card {
+  margin-bottom: 1.25rem;
+  padding: 1.25rem;
+  background: var(--colour-surface);
+  border: 1px solid var(--colour-border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+  animation: panel-in 220ms var(--ease);
+}
+
+.details-card h2,
+.history-card h2 {
+  margin: 0 0 1rem;
+}
+
+/* Summary card: navy edge, like the dashboard's detail panel. */
+.summary-card {
+  border-left: 6px solid var(--colour-header);
+  box-shadow: var(--shadow-lifted);
+}
+
+.summary-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.summary-name,
+.summary-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+}
+
+.summary-name {
+  flex: 1 1 18rem;
+}
+
+.patient-name {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* An editor opened under the name or badge takes the full width. */
+.summary-name .field-editor,
+.summary-status .field-editor {
+  flex: 1 1 100%;
+}
+
+.summary-contacts {
+  display: grid;
+  gap: 0.75rem;
+  margin: 1.25rem 0 0;
+  padding-top: 1rem;
+  border-top: 1px solid var(--colour-border);
+}
+
+@media (min-width: 40rem) {
+  .summary-contacts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 64rem) {
+  .summary-contacts {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Larger status badges for the summary card. */
+.badge-large {
+  padding: 0.25rem 0.85rem;
+  font-size: 0.95rem;
+}
+
+/* Patient status. Green for active, grey for inactive, red for lost to
+   follow-up (someone should try to find them), dark slate for deceased.
+   White text on each passes the 4.5 to 1 contrast level. */
+.badge-active,
+.badge-reached {
+  background: var(--colour-green);
+}
+
+.badge-inactive {
+  background: var(--colour-text-muted);
+}
+
+.badge-lost {
+  background: var(--colour-red);
+}
+
+.badge-deceased {
+  background: #33404d;
+}
+
+/* Details: one column on a phone, two groups side by side on a wider screen. */
+.details-grid {
+  display: grid;
+  gap: 1.25rem;
+}
+
+@media (min-width: 48rem) {
+  .details-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem 2rem;
+  }
+}
+
+.detail-group-title {
+  margin: 0 0 0.5rem;
+  padding-bottom: 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--colour-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  border-bottom: 2px solid var(--colour-header);
+}
+
+.field-list {
+  margin: 0;
+}
+
+/* One field: the label above, the value and its Edit button on one line. */
+.field-list .field {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--colour-border);
+}
+
+.field-list .field:last-child {
+  border-bottom: 0;
+}
+
+.field-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--colour-text-muted);
+}
+
+.field-body {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0.1rem 0 0;
+}
+
+.field-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.not-recorded {
+  font-style: italic;
+  color: var(--colour-text-muted);
+}
+
+/* The Edit buttons are quiet so the values stay the main thing to read.
+   They keep the 44px height on a phone and shrink a little on a wide screen. */
+.action-button.edit-button {
+  flex: none;
+  padding: 0.3rem 0.75rem;
+  color: var(--colour-link);
+  box-shadow: none;
+}
+
+@media (min-width: 48rem) {
+  .action-button.edit-button {
+    min-height: 2.25rem;
+  }
+}
+
+/* The box that opens in place of a value. */
+.field.is-editing {
+  border-bottom-color: transparent;
+}
+
+.field-editor {
+  margin-top: 0.4rem;
+  padding: 0.75rem;
+  background: var(--colour-page);
+  border: 1px solid var(--colour-border);
+  border-left: 4px solid var(--colour-focus);
+  border-radius: var(--radius);
+  animation: panel-in 180ms var(--ease);
+}
+
+.field-editor-label {
+  display: block;
+  margin-bottom: 0.35rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.editor-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+.field-error {
+  margin: 0.4rem 0 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--colour-red);
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--colour-red);
+}
+
+/* The main button of a form or editor: navy, like the header. */
+.action-button.button-primary {
+  color: var(--colour-header-text);
+  background: var(--colour-header);
+  border-color: var(--colour-header);
+}
+
+.action-button.button-primary:hover:not(:disabled),
+.action-button.button-primary:focus-visible {
+  background: #2a4d66;
+  border-color: #2a4d66;
+}
+
+/* Date fields: a dd/mm/yyyy box and a "Pick date" button. The browser's
+   calendar input sits invisibly under the button, so the calendar opens
+   next to it, but it can't be clicked, tabbed to or read out. */
+.date-field {
+  position: relative;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.date-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 12rem;
+}
+
+.action-button.date-pick-button {
+  flex: none;
+}
+
+.date-native {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Follow-up history: a timeline with a dot per contact on a navy line. */
+.timeline {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline-item {
+  position: relative;
+  padding: 0 0 1.25rem 1.6rem;
+  border-left: 2px solid var(--colour-border);
+  margin-left: 0.4rem;
+  transition: background-color 600ms var(--ease);
+}
+
+.timeline-item:last-child {
+  padding-bottom: 0.25rem;
+  border-left-color: transparent;
+}
+
+.timeline-item::before {
+  content: "";
+  position: absolute;
+  top: 0.3rem;
+  left: -0.5rem;
+  width: 0.9rem;
+  height: 0.9rem;
+  background: var(--colour-surface);
+  border: 3px solid var(--colour-header);
+  border-radius: 50%;
+}
+
+/* A follow-up just added: a soft yellow glow that fades out. */
+.timeline-item.is-new {
+  animation: new-item 2400ms var(--ease);
+}
+
+@keyframes new-item {
+  0%,
+  40% {
+    background-color: #fdf3d8;
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.timeline-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.timeline-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.6rem;
+  align-items: baseline;
+}
+
+.timeline-date {
+  margin: 0;
+  font-weight: 700;
+}
+
+.timeline-type {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--colour-text-muted);
+}
+
+.timeline-planned {
+  margin: 0.35rem 0 0;
+  font-size: 0.9rem;
+  color: var(--colour-text-muted);
+}
+
+/* Two columns even on a phone: the labels and answers are short. */
+.timeline-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem 1rem;
+  margin: 0.6rem 0 0;
+  font-size: 0.9rem;
+}
+
+@media (min-width: 64rem) {
+  .timeline-details {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.timeline-pair dt {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--colour-text-muted);
+}
+
+.timeline-pair dd {
+  margin: 0;
+}
+
+.timeline-notes {
+  margin: 0.6rem 0 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+  background: var(--colour-page);
+  border-radius: var(--radius);
+}
+
+/* Add a follow-up: a panel at the foot of the history. */
+.followup-form {
+  margin-top: 1.5rem;
+  padding: 1rem;
+  background: var(--colour-page);
+  border: 1px solid var(--colour-border);
+  border-top: 4px solid var(--colour-header);
+  border-radius: var(--radius);
+}
+
+.followup-form-title {
+  margin: 0 0 0.25rem;
+  font-size: 1.05rem;
+}
+
+.form-hint {
+  margin: 0 0 1rem;
+  font-size: 0.875rem;
+  color: var(--colour-text-muted);
+}
+
+.form-grid {
+  display: grid;
+  gap: 0.9rem;
+  margin-bottom: 1rem;
+}
+
+@media (min-width: 40rem) {
+  .form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .form-field-wide {
+    grid-column: 1 / -1;
+  }
+}
+
+.form-field label {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+textarea.input {
+  min-height: 5rem;
+  resize: vertical;
 }
 
 /* ------------------------------------------------------------------ */
