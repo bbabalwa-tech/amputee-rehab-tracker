@@ -10,6 +10,7 @@
  * backend/Code.gs) and shows, from top to bottom:
  *   summary card       name, status, phone, next of kin
  *   patient details    every other column of the Patients tab, in groups
+ *   banner             "No upcoming follow-ups scheduled", when an active patient has none
  *   follow-up history  every follow-up for this patient, newest first
  *   add a follow-up    a small form that saves through the addFollowup action
  *
@@ -23,8 +24,10 @@
  *   renderPatient()           puts the summary, details and history on the page
  *   editing a field           openEditor() shows the box, saveEdit() saves it
  *   date fields               makeDateField(): a dd/mm/yyyy text box with a "Pick date" button
- *   follow-up history         renderTimeline() builds the newest-first list
- *   adding a follow-up        the form at the bottom, saveNewFollowup() saves it
+ *   follow-up history         renderTimeline() builds the newest-first list, with late badges
+ *   upcoming banner           updateUpcomingBanner() shows or hides the warning
+ *   adding a follow-up        the form at the bottom, saveNewFollowup() saves it,
+ *                             after checking for a planned follow-up it would repeat
  *
  * shared.js is loaded before this file and holds signing in, postToServer(),
  * the loading and error panels, toasts and the date helpers.
@@ -179,13 +182,23 @@ const PATIENT_STATUS_BADGES = {
   deceased: { label: "Deceased", className: "badge-deceased" },
 };
 
-// The badge for each follow-up in the history, by how the contact went.
+// The badge for each follow-up in the history. A logged call shows how it
+// went. A follow-up with no call logged on it shows where its check-in
+// stands (see plannedState): Done when another row for the same check-in
+// reached the patient, Critical or Overdue when it is late, else Planned.
 const CONTACT_BADGES = {
   yes: { label: "Reached", className: "badge-reached" },
   partial: { label: "Partly reached", className: "badge-recently-due" },
   no: { label: "No answer", className: "badge-overdue" },
+  done: { label: "Done", className: "badge-reached" },
+  critical: { label: "Critical", className: "badge-critical" },
+  overdue: { label: "Overdue", className: "badge-overdue" },
   planned: { label: "Planned", className: "badge-due-soon" },
 };
+
+// The Add follow-up form warns about a planned follow-up of the same type
+// whose date is this many days or fewer from the new one, either way.
+const DUPLICATE_WINDOW_DAYS = 7;
 
 // How long a newly added follow-up stays highlighted in the history.
 const NEW_ITEM_HIGHLIGHT_MS = 2500;
@@ -207,6 +220,10 @@ let editing = null;
 // True while a new follow-up is being sent, so a second press does nothing.
 let addingFollowup = false;
 
+// The planned follow-up the form's "There's already a Planned ..." question
+// is about, or null when that question is not showing.
+let duplicateMatch = null;
+
 // The box each field is drawn in, by column name, for example
 // fieldContainers.get("date_of_birth"). Filled by renderPatient().
 const fieldContainers = new Map();
@@ -218,8 +235,13 @@ let scheduledDateField = null;
 // 2. Start up
 // ---------------------------------------------------------------------------
 setUpFollowupForm();
+// A tap anywhere else closes an info tip (the "i" beside a Critical badge).
+document.addEventListener("click", (event) => hideInfoTipsOutside(event.target));
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && editing && !editing.saving) closeEditor(true);
+  if (event.key !== "Escape") return;
+  // Escape closes an open info tip first, and only that.
+  if (hideShownInfoTips()) return;
+  if (editing && !editing.saving) closeEditor(true);
 });
 startPage({ viewId: "patient-record", load: loadPatient, clear: clearPatient });
 
@@ -276,6 +298,7 @@ function clearPatient() {
   document.getElementById("summary-contacts").replaceChildren();
   document.getElementById("details-grid").replaceChildren();
   document.getElementById("timeline").replaceChildren();
+  document.getElementById("no-upcoming-banner").hidden = true;
   resetFollowupForm();
   document.getElementById("last-updated").textContent = "Not loaded yet";
 }
@@ -324,7 +347,8 @@ function renderPatient(data) {
 
   renderAllFields();
   renderTimeline();
-  document.getElementById("last-updated").textContent = "Loaded: " + formatTimestamp(new Date());
+  document.getElementById("last-updated").textContent =
+    "Last updated: " + formatTimestamp(new Date());
 }
 
 /** Draws every field into its box: after loading, and again after a save. */
@@ -346,6 +370,7 @@ function renderAllFields() {
       renderField(container, field);
     }
   });
+  updateUpcomingBanner(); // a status change can show or hide it
 }
 
 /**
@@ -772,6 +797,7 @@ function renderTimeline(newFollowupId) {
   const list = document.getElementById("timeline");
   list.replaceChildren();
   const followups = patient.followups;
+  updateUpcomingBanner();
   document.getElementById("no-followups-message").hidden = followups.length > 0;
   list.hidden = followups.length === 0;
   followups.forEach((followup) => {
@@ -800,14 +826,14 @@ function makeTimelineItem(followup) {
   const heading = document.createElement("div");
   heading.className = "timeline-heading";
   heading.append(when, type);
-  top.append(heading, makeContactBadge(followup));
+  const state = isLogged(followup) ? null : plannedState(followup);
+  top.append(heading, makeContactBadge(followup, state));
   item.appendChild(top);
 
-  const logged = Boolean(followup.contact_successful || followup.contact_attempted_date);
-  if (!logged) {
+  if (state) {
     const note = document.createElement("p");
     note.className = "timeline-planned";
-    note.textContent = "Planned. No contact logged yet.";
+    note.textContent = describePlannedState(state);
     item.appendChild(note);
   } else {
     const details = document.createElement("dl");
@@ -850,15 +876,95 @@ function makeDetailPair(label, value) {
   return pair;
 }
 
-/** The badge for how a follow-up's contact went, or "Planned" when nobody has called yet. */
-function makeContactBadge(followup) {
-  const style = CONTACT_BADGES[followup.contact_successful] || CONTACT_BADGES.planned;
+/**
+ * The badge for a follow-up: how its call went, or, when no call is logged
+ * on it, where its check-in stands (state, from plannedState). A Critical
+ * badge comes with an info tip saying what critical means.
+ */
+function makeContactBadge(followup, state) {
+  const style =
+    (state ? CONTACT_BADGES[state.kind] : CONTACT_BADGES[followup.contact_successful]) ||
+    CONTACT_BADGES.planned;
   const badge = document.createElement("span");
   badge.className = "badge " + style.className;
   badge.textContent = style.label;
   badge.setAttribute("role", "img");
   badge.setAttribute("aria-label", "Contact status: " + style.label);
-  return badge;
+  return state && state.kind === "critical" ? makeCriticalBadge(badge) : badge;
+}
+
+/** True when a call is logged on this follow-up row (any result, or just its date). */
+function isLogged(followup) {
+  return Boolean(followup.contact_successful || followup.contact_attempted_date);
+}
+
+/**
+ * Which check-in a follow-up belongs to: its type and scheduled date. Rows
+ * with the same patient, type and date are one check-in, the same way the
+ * dashboard groups them (every row here is this patient's).
+ */
+function checkInKey(followup) {
+  return String(followup.followup_type || "").toLowerCase() + "|" + followup.scheduled_date;
+}
+
+/** The check-ins where some row reached the patient (contact_successful "yes"). */
+function reachedCheckIns() {
+  const keys = new Set();
+  patient.followups.forEach((followup) => {
+    if (followup.contact_successful === "yes") keys.add(checkInKey(followup));
+  });
+  return keys;
+}
+
+/**
+ * Where a follow-up with no call logged on it stands, as { kind, daysLate }:
+ *   done      another row for the same check-in reached the patient
+ *   critical  more than CRITICAL_AFTER_DAYS (21) days past its date
+ *   overdue   more than OVERDUE_AFTER_DAYS (7) days past its date
+ *   planned   anything else: 7 days late or less, or not due yet
+ * The numbers are the dashboard's (see shared.js), so a follow-up that is
+ * Critical on the dashboard is Critical here too. A "No answer" or "Partly
+ * reached" row does not close the check-in, as on the dashboard.
+ */
+function plannedState(followup) {
+  if (reachedCheckIns().has(checkInKey(followup))) return { kind: "done", daysLate: null };
+  const daysLate = daysBetween(followup.scheduled_date, todayInSouthAfrica());
+  if (daysLate !== null && daysLate > CRITICAL_AFTER_DAYS) return { kind: "critical", daysLate };
+  if (daysLate !== null && daysLate > OVERDUE_AFTER_DAYS) return { kind: "overdue", daysLate };
+  return { kind: "planned", daysLate };
+}
+
+/** The line under a follow-up with no call logged on it. */
+function describePlannedState(state) {
+  if (state.kind === "done") {
+    return "No call logged on this row. The patient was reached for this check-in.";
+  }
+  if (state.kind === "planned") return "Planned. No contact logged yet.";
+  return "No contact logged yet. " + plural(state.daysLate, "day") + " late.";
+}
+
+/**
+ * True when an active patient has nothing ahead: no follow-up dated today or
+ * later that has not already reached them. Patients past their Year 1
+ * check-in end up here, so a clinician can add one on purpose instead of
+ * the patient being lost.
+ */
+function needsUpcomingFollowup() {
+  if (String(patient.status || "").toLowerCase() !== "active") return false;
+  const today = todayInSouthAfrica();
+  // "YYYY-MM-DD" text sorts in date order, so >= compares the days.
+  return !patient.followups.some(
+    (followup) => followup.scheduled_date >= today && followup.contact_successful !== "yes"
+  );
+}
+
+/**
+ * Shows the amber "No upcoming follow-ups scheduled" banner while
+ * needsUpcomingFollowup() is true. It has no close button on purpose: it
+ * shows on every visit until a follow-up is added or the status changes.
+ */
+function updateUpcomingBanner() {
+  document.getElementById("no-upcoming-banner").hidden = !patient || !needsUpcomingFollowup();
 }
 
 /**
@@ -905,7 +1011,17 @@ function setUpFollowupForm() {
   });
   document.getElementById("followup-form").addEventListener("submit", (event) => {
     event.preventDefault(); // stay on this page; the save happens in the background
-    saveNewFollowup();
+    saveNewFollowup(false);
+  });
+  // The question about a planned follow-up is about one date and type, so
+  // changing either closes it; the next press checks again.
+  scheduledDateField.input.addEventListener("input", hideDuplicatePrompt);
+  document.getElementById("new-followup-type").addEventListener("change", hideDuplicatePrompt);
+  document
+    .getElementById("log-against-button")
+    .addEventListener("click", () => logAgainstExisting());
+  document.getElementById("add-as-new-button").addEventListener("click", () => {
+    saveNewFollowup(true);
   });
   resetFollowupForm();
 }
@@ -918,17 +1034,125 @@ function resetFollowupForm() {
   document.getElementById("new-contact-method").value = "";
   document.getElementById("new-notes").value = "";
   showFormError("");
+  hideDuplicatePrompt();
   document.getElementById("new-scheduled-date-error").hidden = true;
 }
 
 /**
  * Checks the form, then saves it through the addFollowup action. While it
- * is sending, the button is disabled and shows a spinner, and a second press
- * (or Enter) does nothing, so one press can never save two rows. On success
- * the form empties and the new follow-up shows, highlighted, in the history.
+ * is sending, the buttons are disabled and the pressed one shows a spinner,
+ * and a second press (or Enter) does nothing, so one press can never save
+ * two rows. On success the form empties and the new follow-up shows,
+ * highlighted, in the history.
+ *
+ * Before saving, it looks for a planned follow-up this one would repeat (see
+ * findPlannedDuplicate). If there is one, it asks first: "Log against
+ * existing" or "Add as new". addAsNew is true when "Add as new" was pressed,
+ * which skips that question.
  */
-async function saveNewFollowup() {
+async function saveNewFollowup(addAsNew) {
   if (addingFollowup || !patient) return;
+  const entry = readFollowupForm();
+  if (!entry) return;
+
+  if (!addAsNew) {
+    const match = findPlannedDuplicate(entry.followup_type, entry.scheduled_date);
+    if (match) {
+      showDuplicatePrompt(match);
+      return;
+    }
+  }
+
+  const followup = {
+    patient_id: patient.patient_id,
+    scheduled_date: entry.scheduled_date,
+    followup_type: entry.followup_type,
+  };
+  if (entry.contact_method) followup.contact_method = entry.contact_method;
+  if (entry.contact_successful) {
+    // A logged contact needs the day it happened. The form logs it as today.
+    followup.contact_successful = entry.contact_successful;
+    followup.contact_attempted_date = todayInSouthAfrica();
+  }
+  if (entry.notes_free_text) followup.notes_free_text = entry.notes_free_text;
+
+  const button = document.getElementById(addAsNew ? "add-as-new-button" : "add-followup-button");
+  const answer = await sendFromForm(button, { action: "addFollowup", followup });
+  if (!answer) return;
+
+  // Show the new follow-up straight away, without loading the record again.
+  const saved = Object.assign({}, followup, { followup_id: answer.followup_id });
+  if (answer.contact_logged) saved.completed_at = new Date().toISOString();
+  finishFormSave(
+    saved,
+    answer.contact_logged ? "Saved: the contact was logged." : "Saved: the follow-up is planned."
+  );
+}
+
+/**
+ * Logs the form's call against the planned follow-up the question is about,
+ * through the logAgainstFollowup action, instead of adding a second one.
+ * The server writes the call into that row, or, if a call was logged on it
+ * in the meantime, adds it as a new row for the same check-in.
+ */
+async function logAgainstExisting() {
+  if (addingFollowup || !patient || !duplicateMatch) return;
+  const entry = readFollowupForm();
+  if (!entry) return;
+  if (!entry.contact_successful) {
+    showFormError("Choose how the contact went to log it against the existing follow-up.");
+    document.getElementById("new-contact-successful").focus();
+    return;
+  }
+  const target = duplicateMatch;
+  const contact = {
+    contact_successful: entry.contact_successful,
+    contact_attempted_date: todayInSouthAfrica(),
+  };
+  if (entry.contact_method) contact.contact_method = entry.contact_method;
+  if (entry.notes_free_text) contact.notes_free_text = entry.notes_free_text;
+
+  const answer = await sendFromForm(document.getElementById("log-against-button"), {
+    action: "logAgainstFollowup",
+    followup_id: target.followup_id,
+    contact,
+  });
+  if (!answer) return;
+
+  let saved;
+  if (answer.mode === "updated" && answer.followup) {
+    // The planned row now holds the call: swap in the server's copy.
+    patient.followups = patient.followups.filter((f) => f.followup_id !== target.followup_id);
+    saved = answer.followup;
+  } else {
+    // A call was already on that row, so the server added a new row for
+    // the same check-in.
+    saved = Object.assign(
+      {
+        patient_id: patient.patient_id,
+        followup_type: target.followup_type,
+        scheduled_date: target.scheduled_date,
+        completed_at: new Date().toISOString(),
+      },
+      contact,
+      { followup_id: answer.followup_id }
+    );
+  }
+  finishFormSave(
+    saved,
+    "Saved: the call was logged against the " +
+      choiceLabel("followup_type", target.followup_type) +
+      " on " +
+      formatDate(target.scheduled_date) +
+      "."
+  );
+}
+
+/**
+ * Reads and checks the form. Returns the values, or null after showing what
+ * to fix (a missing or badly typed date, or no type).
+ */
+function readFollowupForm() {
   const date = scheduledDateField.read();
   const dateError = document.getElementById("new-scheduled-date-error");
   const scheduled = date.error ? "" : date.value;
@@ -943,58 +1167,96 @@ async function saveNewFollowup() {
   if (!scheduled || !type) {
     showFormError(scheduled ? "Choose the follow-up type." : "Check the scheduled date.");
     (scheduled ? document.getElementById("new-followup-type") : scheduledDateField.input).focus();
-    return;
+    return null;
   }
   showFormError("");
-
-  const result = document.getElementById("new-contact-successful").value;
-  const followup = {
-    patient_id: patient.patient_id,
+  return {
     scheduled_date: scheduled,
     followup_type: type,
+    contact_successful: document.getElementById("new-contact-successful").value,
+    contact_method: document.getElementById("new-contact-method").value,
+    notes_free_text: document.getElementById("new-notes").value.trim(),
   };
-  const method = document.getElementById("new-contact-method").value;
-  if (method) followup.contact_method = method;
-  if (result) {
-    // A logged contact needs the day it happened. The form logs it as today.
-    followup.contact_successful = result;
-    followup.contact_attempted_date = todayInSouthAfrica();
-  }
-  const notes = document.getElementById("new-notes").value.trim();
-  if (notes) followup.notes_free_text = notes;
+}
 
-  const button = document.getElementById("add-followup-button");
+/**
+ * Sends one save from the form. While it is sending, every form button is
+ * disabled and the pressed one shows a spinner. Returns the server's answer,
+ * or null after showing why it failed (the form keeps what was typed).
+ */
+async function sendFromForm(pressedButton, body) {
+  const buttons = ["add-followup-button", "log-against-button", "add-as-new-button"].map((id) =>
+    document.getElementById(id)
+  );
   addingFollowup = true;
-  setBusy([button], button, true);
-  let answer;
+  setBusy(buttons, pressedButton, true);
   try {
-    answer = await postToServer({ action: "addFollowup", followup });
+    return await postToServer(body);
   } catch (err) {
-    addingFollowup = false;
-    setBusy([button], button, false);
     if (err.code === "auth_required" || err.code === "not_allowed") {
       showLoadError(err);
-      return;
+      return null;
     }
     showFormError("Not saved: " + (err.serverMessage || err.message));
     showToast("Not saved: " + (err.serverMessage || err.message), "error");
-    return;
+    return null;
+  } finally {
+    addingFollowup = false;
+    setBusy(buttons, pressedButton, false);
   }
-  addingFollowup = false;
-  setBusy([button], button, false);
+}
 
-  // Show the new follow-up straight away, without loading the record again.
-  const saved = Object.assign({}, followup, { followup_id: answer.followup_id });
-  if (answer.contact_logged) saved.completed_at = new Date().toISOString();
+/** After a save from the form: show the row, highlighted, empty the form, say so. */
+function finishFormSave(saved, message) {
   patient.followups.push(saved);
   sortFollowupsNewestFirst(patient.followups);
-  renderTimeline(answer.followup_id);
+  renderTimeline(saved.followup_id);
   resetFollowupForm();
-  showToast(
-    answer.contact_logged ? "Saved: the contact was logged." : "Saved: the follow-up is planned.",
-    "success"
-  );
+  showToast(message, "success");
   scheduledDateField.input.focus();
+}
+
+/**
+ * A planned follow-up the new one would repeat: same type, no call logged on
+ * it, its check-in not already reached, and its date within
+ * DUPLICATE_WINDOW_DAYS (7) days of the new date, before or after. The
+ * closest one wins. Returns null when there is none.
+ */
+function findPlannedDuplicate(type, scheduledDate) {
+  const reached = reachedCheckIns();
+  let best = null;
+  let bestGap = Infinity;
+  patient.followups.forEach((followup) => {
+    if (followup.followup_type !== type || isLogged(followup)) return;
+    if (reached.has(checkInKey(followup))) return;
+    const gap = daysBetween(followup.scheduled_date, scheduledDate);
+    if (gap === null || Math.abs(gap) > DUPLICATE_WINDOW_DAYS) return;
+    if (Math.abs(gap) < bestGap) {
+      best = followup;
+      bestGap = Math.abs(gap);
+    }
+  });
+  return best;
+}
+
+/** Shows "There's already a Planned ..." with its two buttons, inside the form. */
+function showDuplicatePrompt(match) {
+  duplicateMatch = match;
+  setText(
+    "duplicate-prompt-text",
+    "There's already a Planned " +
+      choiceLabel("followup_type", match.followup_type) +
+      " on " +
+      formatDate(match.scheduled_date) +
+      ". Log this call against that existing follow-up, or add a new one?"
+  );
+  document.getElementById("duplicate-prompt").hidden = false;
+  document.getElementById("log-against-button").focus();
+}
+
+function hideDuplicatePrompt() {
+  duplicateMatch = null;
+  document.getElementById("duplicate-prompt").hidden = true;
 }
 
 /** Shows a message above the form's button, or hides it for "". */

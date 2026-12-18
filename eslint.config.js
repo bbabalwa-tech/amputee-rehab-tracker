@@ -56,7 +56,15 @@ const SHARED_GLOBALS = Object.fromEntries(
     "formatDate",
     "formatTimestamp",
     "plural",
+    "daysBetween",
     "todayInSouthAfrica",
+    "OVERDUE_AFTER_DAYS",
+    "CRITICAL_AFTER_DAYS",
+    "CRITICAL_EXPLANATION",
+    "makeInfoTip",
+    "makeCriticalBadge",
+    "hideInfoTipsOutside",
+    "hideShownInfoTips",
   ].map((name) => [name, "readonly"])
 );
 

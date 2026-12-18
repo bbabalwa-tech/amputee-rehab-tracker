@@ -15,6 +15,8 @@
  *   addFollowup()           checks and saves one follow-up (a scheduled or logged contact)
  *   getPatient()            reads one patient and their whole follow-up history
  *   updatePatient()         checks and saves changes to one patient's details
+ *   updateFollowup()        checks and saves changes to one follow-up
+ *   logAgainstFollowup()    logs a call against a follow-up that is already planned
  *   getDashboardData()      reads both tabs and works out the dashboard numbers and lists
  *   scheduleFollowups()     daily job: adds each active patient's five standard follow-ups
  *   checkAccess_()          checks the sign-in token and the Staff tab
@@ -108,6 +110,28 @@ const FOLLOWUP_REQUIRED_FIELDS = ["patient_id", "scheduled_date", "followup_type
 // Follow-up fields the server always fills itself. Values sent by the caller
 // are thrown away, so nobody can fake an id, a completion time or an author.
 const FOLLOWUP_SERVER_FILLED_FIELDS = ["followup_id", "completed_at", "completed_by"];
+
+// Follow-up fields updateFollowup() refuses to change: the server-filled ones,
+// plus patient_id, so a follow-up can never be moved to another patient.
+const FOLLOWUP_LOCKED_FIELDS = FOLLOWUP_SERVER_FILLED_FIELDS.concat(["patient_id"]);
+
+// The fields that describe a contact. When updateFollowup() changes one of
+// them, completed_at and completed_by are filled in again (or emptied, when
+// the contact result is taken away).
+const FOLLOWUP_CONTACT_FIELDS = [
+  "contact_attempted_date",
+  "contact_successful",
+  "contact_method",
+  "socket_fit_ok",
+  "device_in_use",
+  "pain_reported",
+  "skin_damage_reported",
+  "action_needed",
+];
+
+// What logAgainstFollowup() accepts: the details of one call, and nothing
+// about which check-in it is (that comes from the row it is logged against).
+const LOG_AGAINST_FIELDS = FOLLOWUP_CONTACT_FIELDS.concat(["notes_free_text"]);
 
 // The allowed values for each follow-up field that has a dropdown on the
 // Followups tab. These MUST match the tab's dropdowns: the tab rejects any
@@ -206,6 +230,10 @@ const SCHEDULE = {
 };
 
 // Text shapes that are written to the Sheet as real dates (see toCellValue_).
+// How long logAgainstFollowup waits for the script lock (another save or the
+// daily scheduling run) before giving up, in milliseconds.
+const LOG_AGAINST_LOCK_WAIT_MS = 10000;
+
 const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T.*Z$/;
 
@@ -348,18 +376,8 @@ function addFollowup(followupData, actorEmail) {
     if (choiceProblem) return { ok: false, error: choiceProblem };
 
     // Step 5: date fields must be real calendar dates written as YYYY-MM-DD.
-    for (let i = 0; i < FOLLOWUP_DATE_FIELDS.length; i++) {
-      const field = FOLLOWUP_DATE_FIELDS[i];
-      if (isBlank_(record[field])) continue;
-      const text = cleanText_(record[field]);
-      if (!parseIsoDay_(text)) {
-        return {
-          ok: false,
-          error: field + " must be a date written as YYYY-MM-DD, for example 2026-12-18.",
-        };
-      }
-      record[field] = text;
-    }
+    const dateProblem = checkFollowupDates_(record);
+    if (dateProblem) return { ok: false, error: dateProblem };
 
     // Step 6: a logged contact needs the day it was tried, or the 30-day
     // success rate (which counts by contact_attempted_date) would miss it.
@@ -429,6 +447,24 @@ function describeContactResult_(contactSuccessful) {
     partial: "logged as an attempted contact, partly reached",
   };
   return wording[contactSuccessful] || "scheduled only, no contact logged";
+}
+
+/**
+ * Checks the follow-up date fields that have a value. Returns "" when each is
+ * a real calendar date written as YYYY-MM-DD (and trims them in place), or a
+ * message naming the first one that is not.
+ */
+function checkFollowupDates_(record) {
+  for (let i = 0; i < FOLLOWUP_DATE_FIELDS.length; i++) {
+    const field = FOLLOWUP_DATE_FIELDS[i];
+    if (isBlank_(record[field])) continue;
+    const text = cleanText_(record[field]);
+    if (!parseIsoDay_(text)) {
+      return field + " must be a date written as YYYY-MM-DD, for example 2026-12-18.";
+    }
+    record[field] = text;
+  }
+  return "";
 }
 
 /**
@@ -713,7 +749,14 @@ function updatePatient(patientId, changes, actorEmail) {
     });
 
     // Step 10: date cells show as dd/mm/yyyy, updated_at as a timestamp.
-    const formatNote = formatPatientCells_(sheet, headers, rowNumber, toWrite);
+    const formatNote = formatWrittenCells_(
+      sheet,
+      headers,
+      rowNumber,
+      toWrite,
+      PATIENT_DATE_COLUMNS,
+      []
+    );
 
     const answer = {
       ok: true,
@@ -721,6 +764,323 @@ function updatePatient(patientId, changes, actorEmail) {
       patient: rowForPage_(
         rowValuesAsObject_(sheet, headers, rowNumber),
         PATIENT_DATE_COLUMNS,
+        timeZone
+      ),
+    };
+    if (formatNote) answer.format_note = formatNote;
+    return answer;
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3c. Edit one follow-up
+// ---------------------------------------------------------------------------
+/**
+ * Saves changes to one follow-up on the Followups tab and records which
+ * fields changed in the Audit Log. It works the same way as updatePatient:
+ * only the cells that really change are written, and the log names the
+ * fields, never their values.
+ *
+ * The rules:
+ *  - followup_id, patient_id, completed_at and completed_by cannot be
+ *    changed. A request that tries is refused.
+ *  - Every field must be a column on the Followups tab.
+ *  - scheduled_date and followup_type cannot be emptied.
+ *  - Dropdown fields must hold one of the allowed values, and dates must be
+ *    written as YYYY-MM-DD.
+ *  - A row with a contact result (contact_successful) must also have the day
+ *    the contact was tried (contact_attempted_date), as in addFollowup.
+ *  - When a contact field changes, completed_at and completed_by are set to
+ *    now and the signed-in person. If the change takes the contact result
+ *    away, they are emptied.
+ *
+ * @param {string} followupId  The follow-up to change.
+ * @param {Object} changes     Column names and their new values, for example
+ *   { contact_successful: "yes", contact_attempted_date: "2026-12-18" }.
+ * @param {string} actorEmail  The signed-in staff member's email. Left out
+ *   when run from the editor, where the owner's email is used instead.
+ * @return {Object} { ok: true, changed_fields, followup } (plus format_note
+ *   when the cells were saved but a date display format could not be set),
+ *   where followup is the row as getPatient would show it. Or { ok: false,
+ *   error } (with code "not_found" for a followup_id that is not there).
+ */
+function updateFollowup(followupId, changes, actorEmail) {
+  return updateFollowupRow_(followupId, changes, actorEmail, { source: "updateFollowup" });
+}
+
+/**
+ * Logs one call against a follow-up that is already on the Followups tab,
+ * instead of adding a second follow-up for the same check-in. The patient
+ * page's "Log against existing" button sends this.
+ *
+ *  - When the follow-up has no contact logged yet (it is only planned), the
+ *    call's details are written into that same row (through
+ *    updateFollowupRow_, so it is checked and logged like updateFollowup).
+ *    Notes already on the row are kept, with the new notes on a new line.
+ *  - When a contact was already logged on that row (for example a "No
+ *    answer" earlier), that row is left as it is, so its history is kept.
+ *    The call is added as a new row with the same patient, type and
+ *    scheduled date, which the dashboard counts as the same check-in.
+ *
+ * A script lock makes sure two people logging against the same follow-up at
+ * the same moment cannot both write into it: the second one gets a new row.
+ *
+ * @param {string} followupId  The follow-up to log the call against.
+ * @param {Object} contact     The call: contact_successful is required;
+ *   contact_attempted_date (defaults to today), contact_method, notes and the
+ *   other contact fields are optional. Nothing else is accepted.
+ * @param {string} actorEmail  The signed-in staff member's email.
+ * @return {Object} { ok: true, mode: "updated", followup_id, changed_fields,
+ *   followup, contact_logged: true } or { ok: true, mode: "added",
+ *   followup_id (the new row's), contact_logged: true }, or { ok: false, error }.
+ */
+function logAgainstFollowup(followupId, contact, actorEmail) {
+  if (!contact || typeof contact !== "object" || Array.isArray(contact)) {
+    return { ok: false, error: "contact must be an object with the call's details." };
+  }
+  const fields = Object.keys(contact);
+  const notAllowed = fields.filter(function (field) {
+    return LOG_AGAINST_FIELDS.indexOf(field) === -1;
+  });
+  if (notAllowed.length > 0) {
+    return {
+      ok: false,
+      error:
+        "logAgainstFollowup only takes the details of a call, not: " + notAllowed.join(", ") + ".",
+    };
+  }
+  if (isBlank_(contact.contact_successful)) {
+    return { ok: false, error: "contact_successful is required to log a call." };
+  }
+  const call = Object.assign({}, contact);
+  if (isBlank_(call.contact_attempted_date)) {
+    call.contact_attempted_date = toDayText_(new Date(), Session.getScriptTimeZone());
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(LOG_AGAINST_LOCK_WAIT_MS)) {
+    return { ok: false, error: "Another save was busy. Nothing was saved: please try again." };
+  }
+  try {
+    const updated = updateFollowupRow_(followupId, call, actorEmail, {
+      source: "logAgainstFollowup",
+      prepare: function (before, record) {
+        if (!isBlank_(before.contact_successful) || !isBlank_(before.contact_attempted_date)) {
+          return "already_logged";
+        }
+        // Keep notes typed when the follow-up was planned.
+        const oldNotes = cleanText_(before.notes_free_text);
+        const newNotes = cleanText_(record.notes_free_text);
+        if (oldNotes && newNotes) record.notes_free_text = oldNotes + "\n" + newNotes;
+        else if (oldNotes) delete record.notes_free_text;
+        return "";
+      },
+    });
+    if (updated.ok) {
+      return Object.assign({}, updated, {
+        mode: "updated",
+        followup_id: cleanText_(followupId),
+        contact_logged: true,
+      });
+    }
+    if (updated.code !== "already_logged") return updated;
+
+    // The row already holds a contact: add the call as a new row for the
+    // same check-in, so nothing already logged is overwritten.
+    const target = updated.followup;
+    const added = addFollowup(
+      Object.assign({}, call, {
+        patient_id: target.patient_id,
+        followup_type: target.followup_type,
+        scheduled_date: target.scheduled_date,
+      }),
+      actorEmail
+    );
+    return added.ok ? Object.assign({}, added, { mode: "added" }) : added;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Does the work for updateFollowup and logAgainstFollowup. options:
+ *   source    the name written at the start of the Audit Log line
+ *   prepare   optional function(before, record) called once the row is
+ *             found, with the row as it is and the tidied new values. It may
+ *             change record. Returning a non-empty code stops the update and
+ *             comes back as { ok: false, code, followup: before }.
+ */
+function updateFollowupRow_(followupId, changes, actorEmail, options) {
+  try {
+    // Step 1: the request's shape.
+    const id = cleanText_(followupId);
+    if (!id) return { ok: false, error: "followup_id is required." };
+    if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
+      return { ok: false, error: "changes must be an object of column names and new values." };
+    }
+    const fields = Object.keys(changes);
+    if (fields.length === 0) {
+      return { ok: false, error: "changes is empty: send at least one field to change." };
+    }
+
+    // Step 2: fields nobody may change this way.
+    const locked = fields.filter(function (field) {
+      return FOLLOWUP_LOCKED_FIELDS.indexOf(field) !== -1;
+    });
+    if (locked.length > 0) {
+      return {
+        ok: false,
+        error: "These fields cannot be changed: " + locked.join(", ") + ".",
+      };
+    }
+
+    // Step 3: every field must be a column on the tab.
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const sheet = getTab_(spreadsheet, CONFIG.FOLLOWUPS_TAB);
+    const headers = getHeaders_(sheet);
+    const unknown = fields.filter(function (field) {
+      return headers.indexOf(field) === -1;
+    });
+    if (unknown.length > 0) {
+      return {
+        ok: false,
+        error: "Not a column on the Followups tab: " + unknown.join(", ") + ".",
+      };
+    }
+
+    // Step 4: tidy the new values. Every follow-up field is text (or a date
+    // written as text), so anything that is not text or a number is refused.
+    const record = {};
+    for (let i = 0; i < fields.length; i++) {
+      const field = fields[i];
+      const value = changes[field];
+      if (value !== null && value !== undefined && typeof value === "object") {
+        return { ok: false, error: field + " must be text." };
+      }
+      record[field] = isBlank_(value) ? "" : String(value).trim();
+    }
+
+    // Step 5: required fields stay filled, and every value must be allowed.
+    const emptied = ["scheduled_date", "followup_type"].filter(function (field) {
+      return record[field] === "";
+    });
+    if (emptied.length > 0) {
+      return { ok: false, error: "These fields cannot be left empty: " + emptied.join(", ") + "." };
+    }
+    const valueProblem = checkChoices_(record, FOLLOWUP_CHOICES) || checkFollowupDates_(record);
+    if (valueProblem) return { ok: false, error: valueProblem };
+
+    // Step 6: find the follow-up's row.
+    const rowNumber = findRowNumber_(sheet, headers, "followup_id", id);
+    if (!rowNumber) {
+      return {
+        ok: false,
+        code: "not_found",
+        error: "No follow-up with followup_id " + id + " was found on the Followups tab.",
+      };
+    }
+    const timeZone = spreadsheet.getSpreadsheetTimeZone();
+    const before = rowForPage_(
+      rowValuesAsObject_(sheet, headers, rowNumber),
+      FOLLOWUP_DATE_COLUMNS,
+      timeZone
+    );
+    if (options.prepare) {
+      const stop = options.prepare(before, record);
+      if (stop) return { ok: false, code: stop, followup: before };
+    }
+
+    // Step 7: a contact result needs the day it was tried, once the change
+    // is applied.
+    const after = Object.assign({}, before, record);
+    if (!isBlank_(after.contact_successful) && isBlank_(after.contact_attempted_date)) {
+      return {
+        ok: false,
+        error: "contact_attempted_date is required when contact_successful is filled in.",
+      };
+    }
+
+    // Step 8: keep only the fields whose value really changes.
+    const changed = Object.keys(record).filter(function (field) {
+      return String(before[field]) !== String(record[field]);
+    });
+    if (changed.length === 0) {
+      return { ok: true, changed_fields: [], followup: before };
+    }
+
+    // Step 9: a changed contact also changes who completed it, and when.
+    const now = new Date().toISOString();
+    const userEmail = actorEmail || Session.getEffectiveUser().getEmail();
+    const contactChanged = changed.some(function (field) {
+      return FOLLOWUP_CONTACT_FIELDS.indexOf(field) !== -1;
+    });
+    const toWrite = changed.slice();
+    if (contactChanged) {
+      const logged = !isBlank_(after.contact_successful);
+      record.completed_at = logged ? now : "";
+      record.completed_by = logged ? userEmail : "";
+      ["completed_at", "completed_by"].forEach(function (field) {
+        if (headers.indexOf(field) !== -1) toWrite.push(field);
+      });
+    }
+
+    // Step 10: write the cells, then save them on their own, before the log
+    // row and any formatting, so a later refusal cannot undo them.
+    toWrite.forEach(function (field) {
+      sheet
+        .getRange(rowNumber, headers.indexOf(field) + 1, 1, 1)
+        .setValues([[toCellValue_(record[field], timeZone)]]);
+    });
+    try {
+      SpreadsheetApp.flush();
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          "Nothing was changed, because Google Sheets refused the update: " +
+          (err && err.message ? err.message : err),
+      };
+    }
+
+    // Step 11: the audit row names the fields, never the values.
+    const type = cleanText_(after.followup_type);
+    appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+      timestamp: now,
+      user_email: userEmail,
+      action: "update_followup",
+      patient_id: cleanText_(before.patient_id),
+      tab_affected: CONFIG.FOLLOWUPS_TAB,
+      details:
+        options.source +
+        " " +
+        type +
+        " (" +
+        CONFIG.TENANT_NAME +
+        "): changed " +
+        changed.join(", ") +
+        (contactChanged ? "; " + describeContactResult_(after.contact_successful) : ""),
+    });
+
+    // Step 12: date cells show as dd/mm/yyyy, completed_at as a timestamp.
+    // Typed Table columns (the live Followups Table's scheduled_date) keep
+    // their own format.
+    const formatNote = formatWrittenCells_(
+      sheet,
+      headers,
+      rowNumber,
+      toWrite,
+      FOLLOWUP_DATE_COLUMNS,
+      typedColumnsOnTab_(spreadsheet, sheet)
+    );
+
+    const answer = {
+      ok: true,
+      changed_fields: changed,
+      followup: rowForPage_(
+        rowValuesAsObject_(sheet, headers, rowNumber),
+        FOLLOWUP_DATE_COLUMNS,
         timeZone
       ),
     };
@@ -763,17 +1123,21 @@ function checkPatientValues_(record) {
 }
 
 /**
- * Gives the cells just written for a patient their display format: dd/mm/yyyy
- * for calendar days, dd/mm/yyyy hh:mm:ss for timestamps. Blank cells and text
- * cells are left alone. The values are already saved when this runs, so a
- * refusal is caught and returned as a note instead of undoing them.
+ * Gives the cells just written in one row their display format: dd/mm/yyyy
+ * for calendar days, dd/mm/yyyy hh:mm:ss for timestamps. columns says which
+ * columns are which (PATIENT_DATE_COLUMNS or FOLLOWUP_DATE_COLUMNS). Blank
+ * cells and text cells are left alone, and so are typedColumns: Table
+ * columns with a type of their own, whose format Sheets does not let a
+ * script change. The values are already saved when this runs, so a refusal
+ * is caught and returned as a note instead of undoing them.
  */
-function formatPatientCells_(sheet, headers, rowNumber, fields) {
+function formatWrittenCells_(sheet, headers, rowNumber, fields, columns, typedColumns) {
   const byFormat = {};
   fields.forEach(function (field) {
+    if (typedColumns.indexOf(field) !== -1) return;
     let format = "";
-    if (PATIENT_DATE_COLUMNS.dates.indexOf(field) !== -1) format = DATE_FORMAT;
-    if (PATIENT_DATE_COLUMNS.timestamps.indexOf(field) !== -1) format = TIMESTAMP_FORMAT;
+    if (columns.dates.indexOf(field) !== -1) format = DATE_FORMAT;
+    if (columns.timestamps.indexOf(field) !== -1) format = TIMESTAMP_FORMAT;
     if (!format) return;
     const cell = sheet.getRange(rowNumber, headers.indexOf(field) + 1, 1, 1).getValues()[0][0];
     if (!isDate_(cell)) return;
@@ -1254,17 +1618,16 @@ function describeScheduleRun_(plan, created) {
     "scheduleFollowups (" +
     CONFIG.TENANT_NAME +
     "): scheduled " +
-    created +
-    " new follow-ups for " +
-    plan.patients_scheduled +
-    " patients, skipped " +
-    plan.patients_skipped +
-    " patients" +
+    plural_(created, "new follow-up") +
+    " for " +
+    plural_(plan.patients_scheduled, "patient") +
+    ", skipped " +
+    plural_(plan.patients_skipped, "patient") +
     (reasons.length > 0 ? " (" + reasons.join(", ") + ")" : "") +
     (plan.left_out_past_due > 0
       ? ", left out " +
-        plan.left_out_past_due +
-        " follow-ups more than " +
+        plural_(plan.left_out_past_due, "follow-up") +
+        " more than " +
         SCHEDULE.LEAVE_OUT_PAST_DUE_AFTER_DAYS +
         " days past due"
       : "")
@@ -1300,7 +1663,7 @@ function installDailyScheduleTrigger() {
     ":00 (" +
     timeZone +
     ")." +
-    (removed > 0 ? " Replaced " + removed + " older trigger(s)." : "");
+    (removed > 0 ? " Replaced " + plural_(removed, "older trigger") + "." : "");
   Logger.log(message);
   return { ok: true, removed: removed, message: message };
 }
@@ -1545,6 +1908,10 @@ function normaliseEmail_(value) {
  *   {"action":"getPatient","id_token":"eyJhbGciOi...","patient_id":"81dc..."}
  *   {"action":"updatePatient","id_token":"eyJhbGciOi...","patient_id":"81dc...",
  *    "changes":{"status":"inactive"}}
+ *   {"action":"updateFollowup","id_token":"eyJhbGciOi...","followup_id":"4f2a...",
+ *    "changes":{"notes_free_text":"Moved to the afternoon."}}
+ *   {"action":"logAgainstFollowup","id_token":"eyJhbGciOi...","followup_id":"4f2a...",
+ *    "contact":{"contact_successful":"yes","contact_method":"phone"}}
  *
  * Why POST for reading too: the token must travel with the request. In a GET
  * it would sit in the web address, and web addresses end up in server logs
@@ -1598,6 +1965,12 @@ function handleRequest_(body) {
     if (request.action === "updatePatient") {
       return updatePatient(request.patient_id, request.changes, access.email);
     }
+    if (request.action === "updateFollowup") {
+      return updateFollowup(request.followup_id, request.changes, access.email);
+    }
+    if (request.action === "logAgainstFollowup") {
+      return logAgainstFollowup(request.followup_id, request.contact, access.email);
+    }
     // No action at all means addPatient: that is how requests looked before
     // there was more than one way to write, so older callers keep working.
     if (request.action === "addPatient" || isBlank_(request.action)) {
@@ -1605,8 +1978,8 @@ function handleRequest_(body) {
     }
     return refusal_(
       "bad_request",
-      'Unknown action. Use "getDashboard", "addPatient", "addFollowup", "getPatient" or ' +
-        '"updatePatient".'
+      'Unknown action. Use "getDashboard", "addPatient", "addFollowup", "getPatient", ' +
+        '"updatePatient", "updateFollowup" or "logAgainstFollowup".'
     );
   } catch (err) {
     // For example Google's token service or the Sheet could not be reached.
@@ -1793,8 +2166,8 @@ function runDateMigration_(tabName, columns) {
     Logger.log(
       tabName +
         ": changed " +
-        result.changed +
-        " cells, skipped " +
+        plural_(result.changed, "cell") +
+        ", skipped " +
         result.skipped +
         " that were already dates, " +
         result.blank +
@@ -2018,6 +2391,19 @@ function testGetDashboardData() {
 // ---------------------------------------------------------------------------
 // 9. Private helpers
 // ---------------------------------------------------------------------------
+/**
+ * A count with its word, singular or plural: plural_(1, "patient") is
+ * "1 patient", plural_(0, "patient") is "0 patients". Every word used with
+ * it so far takes an "s"; pass pluralWord for one that does not.
+ */
+function plural_(count, word, pluralWord) {
+  return count + " " + (count === 1 ? word : pluralWord || word + "s");
+}
+
+/** A moment as its calendar day in timeZone, written "2026-12-18". */
+function toDayText_(date, timeZone) {
+  return Utilities.formatDate(date, timeZone, "yyyy-MM-dd");
+}
 
 /** True when a value is missing, null, or text made only of spaces. */
 function isBlank_(value) {

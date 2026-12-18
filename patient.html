@@ -52,11 +52,23 @@
 
       <div class="status status-error" id="error-state" role="alert" hidden>
         <p class="status-title" id="error-title">The patient record could not load.</p>
+        <p class="status-hint" id="error-hint" hidden></p>
         <p id="error-message"></p>
         <button type="button" class="button" id="retry-button">Try again</button>
       </div>
 
       <div id="patient-record" hidden>
+        <!-- Shown while an active patient has no follow-up dated today or later
+             that has not already reached them. No close button on purpose: it
+             shows on every visit until a follow-up is added. -->
+        <div class="upcoming-banner" id="no-upcoming-banner" role="status" hidden>
+          <p class="upcoming-banner-title">No upcoming follow-ups scheduled.</p>
+          <p>
+            This patient is active but has nothing planned from today on.
+            <a href="#followup-form">Add a follow-up</a> so they are not missed.
+          </p>
+        </div>
+
         <!-- Summary card: who this is, their status, and who to phone. -->
         <section class="summary-card" aria-labelledby="patient-name">
           <div class="summary-top">
@@ -110,6 +122,19 @@
               <div class="form-field form-field-wide">
                 <label for="new-notes">Notes (optional)</label>
                 <textarea id="new-notes" class="input" rows="3" maxlength="2000"></textarea>
+              </div>
+            </div>
+            <!-- Shown when a planned follow-up of the same type is within 7 days
+                 of the date chosen above (see findPlannedDuplicate in patient.js). -->
+            <div class="duplicate-prompt" id="duplicate-prompt" role="alert" hidden>
+              <p class="duplicate-prompt-text" id="duplicate-prompt-text"></p>
+              <div class="duplicate-prompt-actions">
+                <button type="button" class="action-button button-primary" id="log-against-button">
+                  <span class="action-label">Log against existing</span>
+                </button>
+                <button type="button" class="action-button" id="add-as-new-button">
+                  <span class="action-label">Add as new</span>
+                </button>
               </div>
             </div>
             <p class="field-error" id="followup-form-error" role="alert" hidden></p>

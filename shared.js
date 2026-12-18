@@ -11,6 +11,7 @@
  *   postToServer()        the network call shared by reading and writing, with clear errors
  *   page states           signed out, loading, error, or the page itself
  *   toasts                showToast() shows one short message at the bottom
+ *   info tips             makeInfoTip() builds the small "i" that explains "critical"
  *   small builders and formatting helpers used by both pages
  *
  * How a page uses it: the page's own script calls startPage() once, with
@@ -67,6 +68,28 @@ const TOKEN_STORAGE_KEY = "amputee-rehab-tracker.id_token";
 // halfway through a request.
 const TOKEN_EXPIRY_MARGIN_SECONDS = 120;
 
+// How late a follow-up with no successful contact can be before it counts
+// as overdue (more than 7 days) or critical (more than 21 days). The server
+// decides which rows are late on the dashboard; the patient page uses the
+// same numbers for its badges. They must equal DASHBOARD.OVERDUE_AFTER_DAYS
+// and DASHBOARD.CRITICAL_AFTER_DAYS in backend/Code.gs (a test in
+// backend/tests/config.test.js checks).
+const OVERDUE_AFTER_DAYS = 7;
+const CRITICAL_AFTER_DAYS = 21;
+
+// What the small "i" beside the critical count and every Critical badge says.
+const CRITICAL_EXPLANATION =
+  "More than " +
+  CRITICAL_AFTER_DAYS +
+  " days past this scheduled check-in, with no successful contact logged for " +
+  "it. The Eastern Cape 2025 study found most prosthesis abandonment came from " +
+  "poor socket fit and damaged parts, which regular contact can catch early.";
+
+// The line the error panel adds when a Google account is not allowed in.
+const NOT_ALLOWED_HINT =
+  "If you're a clinic staff member, ask your clinic admin to add your Google account to " +
+  "the Staff tab.";
+
 const MONTH_NAMES = [
   "Jan",
   "Feb",
@@ -93,6 +116,10 @@ let signInLibraryRequested = false;
 let signInButtonDrawn = false;
 
 let toastTimer = null;
+
+// The info tips (see makeInfoTip) whose explanation is showing right now.
+const shownInfoTips = new Set();
+let infoTipCount = 0; // gives each tip's text its own id
 
 // ---------------------------------------------------------------------------
 // 2. Starting a page, signing in and out
@@ -196,10 +223,11 @@ function showLoadError(err) {
     // Usually the token is more than an hour old. Ask them to sign in again.
     showSignedOut(err.message);
   } else if (err.code === "not_allowed") {
-    // A real Google account that is not on the Staff list. Show which
-    // account, so they can sign out and pick another.
+    // A real Google account that is not on the Staff list. Say who can let
+    // them in, and show which account it was, so they can sign out and pick
+    // another.
     showAccount(err.email);
-    showError(err.message, false);
+    showError(err.message, false, NOT_ALLOWED_HINT);
   } else {
     showError(err.message, true);
   }
@@ -347,9 +375,13 @@ function showLoading(message) {
 
 /**
  * Shows the error panel. canRetry decides whether the "Try again" button is
- * shown; it is hidden when trying again could not help.
+ * shown; it is hidden when trying again could not help. hint, when given, is
+ * a line of advice shown under the panel's title, above the message.
  */
-function showError(message, canRetry) {
+function showError(message, canRetry, hint) {
+  const hintLine = document.getElementById("error-hint");
+  hintLine.textContent = hint || "";
+  hintLine.hidden = !hint;
   document.getElementById("error-message").textContent = message;
   const retryButton = document.getElementById("retry-button");
   retryButton.hidden = !canRetry;
@@ -399,6 +431,82 @@ function hideToast() {
 // ---------------------------------------------------------------------------
 // 6. Small builders
 // ---------------------------------------------------------------------------
+/**
+ * A small round "i" button with a short explanation (a tooltip) that shows
+ * while the mouse is over it, while it has keyboard focus, or after a tap on
+ * a phone. Escape, or a tap anywhere else, hides it again (each page calls
+ * hideInfoTipsOutside and hideShownInfoTips from its own listeners).
+ *
+ * The explanation stays on the page all the time, linked to the button with
+ * aria-describedby, so a screen reader reads it out with the button; the CSS
+ * only hides and shows it for sighted people. The mouse can move from the
+ * button onto the explanation without it closing, so it can be read at any
+ * zoom (WCAG 1.4.13, content on hover or focus).
+ */
+function makeInfoTip(label, text) {
+  infoTipCount++;
+  const tip = document.createElement("span");
+  tip.className = "info-tip";
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "info-tip-button";
+  button.textContent = "i";
+  button.setAttribute("aria-label", label);
+
+  const explanation = document.createElement("span");
+  explanation.className = "info-tip-text";
+  explanation.id = "info-tip-" + infoTipCount;
+  explanation.setAttribute("role", "tooltip");
+  explanation.textContent = text;
+  button.setAttribute("aria-describedby", explanation.id);
+
+  tip.append(button, explanation);
+  tip.addEventListener("mouseenter", () => showInfoTip(tip));
+  tip.addEventListener("mouseleave", () => {
+    if (!tip.contains(document.activeElement)) hideInfoTip(tip);
+  });
+  button.addEventListener("focus", () => showInfoTip(tip));
+  button.addEventListener("blur", () => hideInfoTip(tip));
+  button.addEventListener("click", () => showInfoTip(tip)); // a tap on a phone
+  return tip;
+}
+
+function showInfoTip(tip) {
+  tip.classList.add("is-shown");
+  shownInfoTips.add(tip);
+}
+
+function hideInfoTip(tip) {
+  tip.classList.remove("is-shown");
+  shownInfoTips.delete(tip);
+}
+
+/** Hides every showing info tip that does not hold target (where a tap landed). */
+function hideInfoTipsOutside(target) {
+  shownInfoTips.forEach((tip) => {
+    if (!tip.contains(target)) hideInfoTip(tip);
+  });
+}
+
+/**
+ * Hides every showing info tip. Returns true when one was showing, so the
+ * page's Escape key can close a tip first, and only that.
+ */
+function hideShownInfoTips() {
+  if (shownInfoTips.size === 0) return false;
+  shownInfoTips.forEach(hideInfoTip);
+  return true;
+}
+
+/** A "Critical" badge with its "i" explaining what critical means. */
+function makeCriticalBadge(badge) {
+  const wrapper = document.createElement("span");
+  wrapper.className = "status-with-tip";
+  wrapper.append(badge, makeInfoTip("What critical means", CRITICAL_EXPLANATION));
+  return wrapper;
+}
+
 /** A button with room for the loading spinner. */
 function makeActionButton(label, style) {
   const button = document.createElement("button");
@@ -494,6 +602,22 @@ function formatTimestamp(date) {
 /** "1 day", "3 days". */
 function plural(count, word) {
   return count + " " + word + (count === 1 ? "" : "s");
+}
+
+/**
+ * How many days after fromIsoDay toIsoDay falls (negative when it is before),
+ * for two "YYYY-MM-DD" days, or null when either is not a day. Worked out on
+ * the calendar dates alone, so a clock change or time zone cannot shift it.
+ */
+function daysBetween(fromIsoDay, toIsoDay) {
+  const toUtc = (iso) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+    return match ? Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : null;
+  };
+  const from = toUtc(fromIsoDay);
+  const to = toUtc(toIsoDay);
+  if (from === null || to === null) return null;
+  return Math.round((to - from) / 86400000);
 }
 
 /**

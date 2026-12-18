@@ -479,7 +479,12 @@ test("page 20. a Critical row has an info tip that explains it; other rows have 
   assert.equal(button.getAttribute("aria-label"), "What critical means");
   assert.equal(button.getAttribute("aria-describedby"), text.id);
   assert.equal(text.getAttribute("role"), "tooltip");
-  assert.match(text.textContent, /^More than 21 days without successful contact\. /);
+  assert.equal(
+    text.textContent,
+    "More than 21 days past this scheduled check-in, with no successful contact logged for " +
+      "it. The Eastern Cape 2025 study found most prosthesis abandonment came from poor " +
+      "socket fit and damaged parts, which regular contact can catch early."
+  );
   assert.match(text.textContent, /Eastern Cape 2025 study/);
   assert.doesNotMatch(text.textContent, /[\u2013\u2014]/, "no en or em dashes");
 

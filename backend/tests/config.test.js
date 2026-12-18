@@ -28,14 +28,18 @@ test("shared.js and backend/Code.gs use the same Google client ID", () => {
   assert.equal(backend, page);
 });
 
-test("app.js and backend/Code.gs agree on how many days late is critical", () => {
+test("shared.js and backend/Code.gs agree on how many days late is overdue and critical", () => {
   const read = (file, pattern) => {
     const match = fs.readFileSync(path.join(REPO, file), "utf8").match(pattern);
-    assert.ok(match, `could not find the critical day count in ${file}`);
+    assert.ok(match, `could not find ${pattern} in ${file}`);
     return Number(match[1]);
   };
-  const page = read("app.js", /^const CRITICAL_AFTER_DAYS = (\d+);$/m);
-  const backend = read("backend/Code.gs", /^ {2}CRITICAL_AFTER_DAYS: (\d+),/m);
-  assert.equal(page, 21);
-  assert.equal(backend, page);
+  const pageCritical = read("shared.js", /^const CRITICAL_AFTER_DAYS = (\d+);$/m);
+  const backendCritical = read("backend/Code.gs", /^ {2}CRITICAL_AFTER_DAYS: (\d+),/m);
+  assert.equal(pageCritical, 21);
+  assert.equal(backendCritical, pageCritical);
+  const pageOverdue = read("shared.js", /^const OVERDUE_AFTER_DAYS = (\d+);$/m);
+  const backendOverdue = read("backend/Code.gs", /^ {2}OVERDUE_AFTER_DAYS: (\d+),/m);
+  assert.equal(pageOverdue, 7);
+  assert.equal(backendOverdue, pageOverdue);
 });
