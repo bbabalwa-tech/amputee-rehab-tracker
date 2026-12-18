@@ -16,11 +16,15 @@
  *   getPatient()            reads one patient and their whole follow-up history
  *   updatePatient()         checks and saves changes to one patient's details
  *   getDashboardData()      reads both tabs and works out the dashboard numbers and lists
+ *   scheduleFollowups()     daily job: adds each active patient's five standard follow-ups
  *   checkAccess_()          checks the sign-in token and the Staff tab
  *   doPost()                web entry point: every request from the dashboard page
  *   doGet()                 web entry point for opening the URL in a browser: always refuses
  *   migrateTextDatesToRealDates()      editor button, run once: Patients dates become real dates
  *   migrateFollowupDatesToRealDates()  editor button, run once: Followups dates become real dates
+ *   migrateAuditLogTimestamps()        editor button, run once: Audit Log timestamps become real dates
+ *   installDailyScheduleTrigger()      editor button: runs scheduleFollowups every day at 06:00
+ *   removeDailyScheduleTrigger()       editor button: stops the daily run
  *   setupStaffTab()         editor button: creates the Staff tab and adds the owner
  *   testStaffAccess()       editor button: prints whether the owner is allowed in
  *   testAddPatient()        editor button: adds one fake patient
@@ -86,7 +90,7 @@ const DASHBOARD = {
   DUE_SOON_DAYS: 7, // due soon: scheduled from today up to 7 days ahead
   RECENTLY_DUE_LOOKBACK_DAYS: 7, // recently due: scheduled 1 to 7 days ago
   OVERDUE_AFTER_DAYS: 7, // overdue: scheduled MORE than 7 days ago (spec section 4)
-  IN_TROUBLE_AFTER_DAYS: 21, // in trouble: scheduled MORE than 21 days ago
+  CRITICAL_AFTER_DAYS: 21, // critical: scheduled MORE than 21 days ago
   SUCCESS_RATE_WINDOW_DAYS: 30, // success rate looks back 30 days, today included
   MAX_OVERDUE_ROWS: 50, // most rows the overdue table returns
 };
@@ -167,6 +171,38 @@ const PATIENT_DATE_COLUMNS = {
 const FOLLOWUP_DATE_COLUMNS = {
   dates: ["scheduled_date", "contact_attempted_date"],
   timestamps: ["completed_at"],
+};
+const AUDIT_DATE_COLUMNS = {
+  dates: [],
+  timestamps: ["timestamp"],
+};
+
+// The five follow-ups every fitted patient gets (spec section 4): the type,
+// and how many days after fitting_date it is due. scheduleFollowups()
+// creates them. Each type must be one of FOLLOWUP_CHOICES.followup_type.
+const STANDARD_FOLLOWUPS = [
+  { type: "week_2", days_after_fitting: 14 },
+  { type: "week_6", days_after_fitting: 42 },
+  { type: "month_3", days_after_fitting: 90 },
+  { type: "month_6", days_after_fitting: 180 },
+  { type: "year_1", days_after_fitting: 365 },
+];
+
+// The daily scheduling run (section 4a).
+const SCHEDULE = {
+  FUNCTION_NAME: "scheduleFollowups", // the function the daily trigger calls
+  // Google starts a daily trigger at a moment it picks inside the hour, so
+  // 6 means "between 06:00 and 07:00", in the script's time zone
+  // (Africa/Johannesburg, set in appsscript.json).
+  HOUR: 6,
+  // How long a run waits for another run (the trigger, or someone pressing
+  // Run in the editor at the same moment) to finish before giving up.
+  LOCK_WAIT_MS: 30000,
+  // A standard follow-up whose date is MORE than this many days before today
+  // is left out, on every run: for a patient fitted long ago (or whose
+  // fitting_date was typed in late), calls that are months past are not
+  // worth putting on the list. One exactly 30 days ago is still added.
+  LEAVE_OUT_PAST_DUE_AFTER_DAYS: 30,
 };
 
 // Text shapes that are written to the Sheet as real dates (see toCellValue_).
@@ -370,9 +406,7 @@ function addFollowup(followupData, actorEmail) {
         " (" +
         CONFIG.TENANT_NAME +
         "): " +
-        (contactLogged
-          ? "logged as a completed contact, result " + record.contact_successful
-          : "scheduled only, no contact logged"),
+        describeContactResult_(record.contact_successful),
     });
 
     const answer = { ok: true, followup_id: followupId, contact_logged: contactLogged };
@@ -381,6 +415,20 @@ function addFollowup(followupData, actorEmail) {
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
+}
+
+/**
+ * The end of the Audit Log line for addFollowup, in words. Only "yes" is a
+ * completed contact: "no" and "partial" were tried but did not get through,
+ * so they are called attempted contacts.
+ */
+function describeContactResult_(contactSuccessful) {
+  const wording = {
+    yes: "logged as a completed contact, reached",
+    no: "logged as an attempted contact, no answer",
+    partial: "logged as an attempted contact, partly reached",
+  };
+  return wording[contactSuccessful] || "scheduled only, no contact logged";
 }
 
 /**
@@ -832,19 +880,19 @@ function rowForPage_(row, columns, timeZone) {
  * The queues, by how many days late an open planned contact is:
  *   due soon       0 to 7 days ahead (due today counts here)
  *   recently due   1 to 7 days late
- *   overdue        more than 7 days late, with in trouble (more than 21)
+ *   overdue        more than 7 days late, with critical (more than 21)
  *                  as part of it; these are the rows of the overdue table
  *
  * Only ACTIVE patients' follow-ups go into due soon, recently due, overdue,
- * in trouble and the lists. A patient marked inactive, deceased or
+ * critical and the lists. A patient marked inactive, deceased or
  * lost_to_follow_up never appears there, so nobody is asked to phone them or
  * their family. The success rate counts every call made (each row with a
  * contact_attempted_date), for any patient.
  *
  * @return {Object} { ok: true, total_active_patients, due_soon, recently_due,
- *   overdue_count, in_trouble_count, contact_success_rate_30d,
+ *   overdue_count, critical_count, contact_success_rate_30d,
  *   contact_attempts_30d, contact_successes_30d, overdue_patients,
- *   due_soon_patients, recently_due_patients, in_trouble_patients,
+ *   due_soon_patients, recently_due_patients, critical_patients,
  *   generated_at } or { ok: false, error: "..." }
  */
 function getDashboardData() {
@@ -945,9 +993,9 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
       recentlyDueRows.push(Object.assign(base, { days_late: daysLate }));
     }
     if (daysLate > DASHBOARD.OVERDUE_AFTER_DAYS) {
-      const troubled = daysLate > DASHBOARD.IN_TROUBLE_AFTER_DAYS;
+      const critical = daysLate > DASHBOARD.CRITICAL_AFTER_DAYS;
       overdueRows.push(
-        Object.assign(base, { days_overdue: daysLate, tier: troubled ? "in_trouble" : "overdue" })
+        Object.assign(base, { days_overdue: daysLate, tier: critical ? "critical" : "overdue" })
       );
     }
   });
@@ -957,8 +1005,8 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
   sortRows_(dueSoonRows, "days_until", true); // soonest first
   sortRows_(recentlyDueRows, "days_late", false); // latest first
   sortRows_(overdueRows, "days_overdue", false); // most overdue first
-  const inTroubleRows = overdueRows.filter(function (row) {
-    return row.tier === "in_trouble";
+  const criticalRows = overdueRows.filter(function (row) {
+    return row.tier === "critical";
   });
 
   const cap = DASHBOARD.MAX_OVERDUE_ROWS;
@@ -967,8 +1015,8 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
     total_active_patients: totalActive,
     due_soon: dueSoonRows.length,
     recently_due: recentlyDueRows.length,
-    overdue_count: overdueRows.length, // in-trouble follow-ups are counted here too
-    in_trouble_count: inTroubleRows.length,
+    overdue_count: overdueRows.length, // critical follow-ups are counted here too
+    critical_count: criticalRows.length,
     contact_success_rate_30d:
       attempts30d === 0 ? null : Math.round((successes30d / attempts30d) * 100),
     contact_attempts_30d: attempts30d,
@@ -976,7 +1024,7 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
     overdue_patients: overdueRows.slice(0, cap),
     due_soon_patients: dueSoonRows.slice(0, cap),
     recently_due_patients: recentlyDueRows.slice(0, cap),
-    in_trouble_patients: inTroubleRows.slice(0, cap),
+    critical_patients: criticalRows.slice(0, cap),
     generated_at: null, // getDashboardData() fills this in
   };
 }
@@ -987,6 +1035,305 @@ function sortRows_(rows, field, ascending) {
     if (a[field] !== b[field]) return ascending ? a[field] - b[field] : b[field] - a[field];
     return a.full_name < b.full_name ? -1 : a.full_name > b.full_name ? 1 : 0;
   });
+}
+
+// ---------------------------------------------------------------------------
+// 4a. Daily follow-up scheduling
+// ---------------------------------------------------------------------------
+// Every active patient with a fitting_date gets five follow-ups on the
+// Followups tab (STANDARD_FOLLOWUPS: 14, 42, 90, 180 and 365 days after
+// fitting). scheduleFollowups() adds whichever of the five a patient does not
+// have yet. A daily trigger runs it at 06:00 (installDailyScheduleTrigger),
+// so a new patient's follow-ups reach the dashboard by the next morning
+// without anyone typing them in.
+//
+// "Does not have yet" means: no row on the Followups tab with that patient_id
+// and that followup_type, whatever the row's date or result. So running it a
+// second time adds nothing, rows typed in by hand are respected, and a
+// patient whose week_2 was logged as a call already has their week_2.
+//
+// A missing follow-up whose date is more than 30 days before today
+// (SCHEDULE.LEAVE_OUT_PAST_DUE_AFTER_DAYS) is left out and never added, on
+// the first run and every run after. The Audit Log line counts them.
+
+/**
+ * Adds the missing standard follow-ups for every active patient, then writes
+ * one summary row to the Audit Log. Safe to run as often as you like: rows
+ * that exist are never added again.
+ *
+ * Runs from the daily trigger, or by pressing Run in the editor (do that once
+ * after installing, to add the follow-ups for patients who are already on the
+ * Patients tab). Patients are skipped when their status is not "active", or
+ * their fitting_date is blank or not a date. A follow-up more than 30 days
+ * past its date is left out.
+ *
+ * A failure (a missing tab, the Sheets service off) is thrown, not returned:
+ * when the daily trigger fails, Google then emails the script's owner.
+ *
+ * @return {Object} { ok: true, created, patients_scheduled, patients_skipped,
+ *   skipped_reasons, left_out_past_due, details }, or { ok: false, error } when another run was
+ *   still busy and this one gave up without writing anything.
+ */
+function scheduleFollowups() {
+  // A script lock lets one run at a time through. Without it, the trigger
+  // and a press of Run at the same moment could both see "week_2 missing"
+  // and both add it.
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(SCHEDULE.LOCK_WAIT_MS)) {
+    const busy = "Another scheduling run is still going. Nothing was added; try again shortly.";
+    Logger.log(busy);
+    return { ok: false, error: busy };
+  }
+  try {
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const followupsSheet = getTab_(spreadsheet, CONFIG.FOLLOWUPS_TAB);
+    const plan = planStandardFollowups_(
+      getRowsAsObjects_(getTab_(spreadsheet, CONFIG.PATIENTS_TAB)),
+      getRowsAsObjects_(followupsSheet),
+      spreadsheet.getSpreadsheetTimeZone(),
+      // Today's date in Johannesburg, as for the dashboard.
+      toDayNumber_(new Date(), Session.getScriptTimeZone())
+    );
+
+    const records = plan.rows.map(function (row) {
+      return {
+        followup_id: Utilities.getUuid(),
+        patient_id: row.patient_id,
+        scheduled_date: row.scheduled_date,
+        followup_type: row.followup_type,
+      };
+    });
+    let formatNote = "";
+    if (records.length > 0) {
+      formatNote = appendRowsKeepingTable_(spreadsheet, followupsSheet, records, "followup_id");
+    }
+
+    const details = describeScheduleRun_(plan, records.length);
+    appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+      timestamp: new Date().toISOString(),
+      user_email: Session.getEffectiveUser().getEmail(),
+      action: "schedule_run",
+      patient_id: "",
+      tab_affected: CONFIG.FOLLOWUPS_TAB,
+      details: details,
+    });
+    Logger.log(details);
+
+    const result = {
+      ok: true,
+      created: records.length,
+      patients_scheduled: plan.patients_scheduled,
+      patients_skipped: plan.patients_skipped,
+      skipped_reasons: plan.skipped_reasons,
+      left_out_past_due: plan.left_out_past_due,
+      details: details,
+    };
+    if (formatNote) result.format_note = formatNote;
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Works out which follow-ups scheduleFollowups() should add. It gets plain
+ * lists of row objects and touches no Google service, so the offline tests
+ * can run it with made-up rows.
+ *
+ * @return {Object} {
+ *   rows: [{ patient_id, followup_type, scheduled_date: "YYYY-MM-DD" }],
+ *   patients_scheduled: how many patients got at least one new row,
+ *   patients_skipped: how many patients were left out,
+ *   skipped_reasons: { "inactive": 2, "missing fitting_date": 1, ... },
+ *   left_out_past_due: how many missing follow-ups were left out because
+ *     their date is more than 30 days before today }
+ *   An active patient who already has all five, or whose missing ones are
+ *   all left out, is neither scheduled nor skipped.
+ *
+ * @param {number} today today's day number (see toDayNumber_)
+ */
+function planStandardFollowups_(patients, followups, timeZone, today) {
+  const oldestDayToAdd = today - SCHEDULE.LEAVE_OUT_PAST_DUE_AFTER_DAYS;
+  // Every patient_id + followup_type pair already on the Followups tab.
+  const existing = {};
+  followups.forEach(function (f) {
+    existing[followupKey_(f.patient_id, f.followup_type)] = true;
+  });
+
+  const rows = [];
+  const skippedReasons = {};
+  let patientsScheduled = 0;
+  let patientsSkipped = 0;
+  let leftOutPastDue = 0;
+  patients.forEach(function (patient) {
+    const patientId = cleanText_(patient.patient_id);
+    const skipReason = scheduleSkipReason_(patient, patientId, timeZone);
+    if (skipReason) {
+      patientsSkipped++;
+      skippedReasons[skipReason] = (skippedReasons[skipReason] || 0) + 1;
+      return;
+    }
+
+    const fitted = readFittingDay_(patient.fitting_date, timeZone);
+    let added = 0;
+    STANDARD_FOLLOWUPS.forEach(function (standard) {
+      const key = followupKey_(patientId, standard.type);
+      if (existing[key]) return;
+      existing[key] = true; // a patient listed twice still gets one of each
+      const scheduledDay = fitted + standard.days_after_fitting;
+      if (scheduledDay < oldestDayToAdd) {
+        leftOutPastDue++;
+        return;
+      }
+      rows.push({
+        patient_id: patientId,
+        followup_type: standard.type,
+        scheduled_date: dayNumberToText_(scheduledDay),
+      });
+      added++;
+    });
+    if (added > 0) patientsScheduled++;
+  });
+
+  return {
+    rows: rows,
+    patients_scheduled: patientsScheduled,
+    patients_skipped: patientsSkipped,
+    skipped_reasons: skippedReasons,
+    left_out_past_due: leftOutPastDue,
+  };
+}
+
+/**
+ * Why a patient gets no follow-ups, in a few words for the Audit Log, or ""
+ * when they should get them.
+ */
+function scheduleSkipReason_(patient, patientId, timeZone) {
+  if (!patientId) return "missing patient_id";
+  const status = cleanText_(patient.status).toLowerCase();
+  if (status === "") return "no status";
+  if (status !== "active") {
+    return PATIENT_CHOICES.status.indexOf(status) !== -1 ? status : "unknown status";
+  }
+  if (isBlank_(patient.fitting_date)) return "missing fitting_date";
+  if (readFittingDay_(patient.fitting_date, timeZone) === null) return "unreadable fitting_date";
+  return "";
+}
+
+/**
+ * A fitting_date cell as a day number (see toDayNumber_), or null. Only a
+ * real date cell or text written as YYYY-MM-DD is accepted. toDayNumber_
+ * would also guess at other text, and "01/11/2026" read the American way is
+ * 11 January, ten months out: better to skip the patient and say so.
+ */
+function readFittingDay_(value, timeZone) {
+  if (isDate_(value)) return toDayNumber_(value, timeZone);
+  const text = cleanText_(value);
+  return parseIsoDay_(text) ? toDayNumber_(text, timeZone) : null;
+}
+
+/** "patient_id|followup_type", the pair that makes a follow-up unique here. */
+function followupKey_(patientId, followupType) {
+  return cleanText_(patientId) + "|" + cleanText_(followupType).toLowerCase();
+}
+
+/**
+ * The Audit Log line for one run, for example
+ * "scheduleFollowups (Demo Clinic): scheduled 12 new follow-ups for 4
+ * patients, skipped 2 patients (1 deceased, 1 missing fitting_date), left out
+ * 3 follow-ups more than 30 days past due". The last part only appears when
+ * something was left out.
+ */
+function describeScheduleRun_(plan, created) {
+  const reasons = Object.keys(plan.skipped_reasons)
+    .sort()
+    .map(function (reason) {
+      return plan.skipped_reasons[reason] + " " + reason;
+    });
+  return (
+    "scheduleFollowups (" +
+    CONFIG.TENANT_NAME +
+    "): scheduled " +
+    created +
+    " new follow-ups for " +
+    plan.patients_scheduled +
+    " patients, skipped " +
+    plan.patients_skipped +
+    " patients" +
+    (reasons.length > 0 ? " (" + reasons.join(", ") + ")" : "") +
+    (plan.left_out_past_due > 0
+      ? ", left out " +
+        plan.left_out_past_due +
+        " follow-ups more than " +
+        SCHEDULE.LEAVE_OUT_PAST_DUE_AFTER_DAYS +
+        " days past due"
+      : "")
+  );
+}
+
+/**
+ * Editor button. Makes scheduleFollowups run every day between 06:00 and
+ * 07:00 Johannesburg time (Google picks the minute). Any earlier daily
+ * trigger for it is removed first, so pressing this twice still leaves one.
+ *
+ * The first time, Google asks for a new permission ("Allow this application
+ * to run when you are not present"), because the trigger runs on its own.
+ *
+ * @return {Object} { ok: true, removed, message }
+ */
+function installDailyScheduleTrigger() {
+  const removed = removeScheduleTriggers_();
+  const timeZone = Session.getScriptTimeZone();
+  ScriptApp.newTrigger(SCHEDULE.FUNCTION_NAME)
+    .timeBased()
+    .everyDays(1)
+    .atHour(SCHEDULE.HOUR)
+    .inTimezone(timeZone)
+    .create();
+  const message =
+    "Installed: " +
+    SCHEDULE.FUNCTION_NAME +
+    " runs every day between " +
+    SCHEDULE.HOUR +
+    ":00 and " +
+    (SCHEDULE.HOUR + 1) +
+    ":00 (" +
+    timeZone +
+    ")." +
+    (removed > 0 ? " Replaced " + removed + " older trigger(s)." : "");
+  Logger.log(message);
+  return { ok: true, removed: removed, message: message };
+}
+
+/**
+ * Editor button. Stops the daily run by deleting its trigger. Patients and
+ * follow-ups are not touched.
+ *
+ * @return {Object} { ok: true, removed, message }
+ */
+function removeDailyScheduleTrigger() {
+  const removed = removeScheduleTriggers_();
+  const message =
+    removed > 0
+      ? "Removed the daily " + SCHEDULE.FUNCTION_NAME + " trigger."
+      : "There was no daily " + SCHEDULE.FUNCTION_NAME + " trigger to remove.";
+  Logger.log(message);
+  return { ok: true, removed: removed, message: message };
+}
+
+/** Deletes every time-based trigger that runs scheduleFollowups; returns how many. */
+function removeScheduleTriggers_() {
+  let removed = 0;
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (
+      trigger.getHandlerFunction() === SCHEDULE.FUNCTION_NAME &&
+      trigger.getEventType() === ScriptApp.EventType.CLOCK
+    ) {
+      ScriptApp.deleteTrigger(trigger);
+      removed++;
+    }
+  });
+  return removed;
 }
 
 // ---------------------------------------------------------------------------
@@ -1314,6 +1661,20 @@ function migrateTextDatesToRealDates() {
  */
 function migrateFollowupDatesToRealDates() {
   return runDateMigration_(CONFIG.FOLLOWUPS_TAB, FOLLOWUP_DATE_COLUMNS);
+}
+
+/**
+ * The same again, for the Audit Log tab's timestamp column. Rows written
+ * before Session 8 hold their timestamp as text ("2026-12-17T18:22:40.482Z");
+ * this turns them into real date and time cells, so the log sorts and
+ * filters by time. Only the cell's type changes: each moment stays exactly
+ * the same, and no other column is touched. Run it after the two above.
+ *
+ * @return {Object} the same result as migrateTextDatesToRealDates, with
+ *   changed (cells converted) and skipped (already real dates).
+ */
+function migrateAuditLogTimestamps() {
+  return runDateMigration_(CONFIG.AUDIT_TAB, AUDIT_DATE_COLUMNS);
 }
 
 /**
@@ -1733,7 +2094,7 @@ function formatDateCellsInRow_(sheet, rowNumber, row, record, headers) {
  * format sent by a script, and that refusal would cancel the whole request,
  * row included. So the row goes in with values only, and the date columns
  * that have no type of their own get dd/mm/yyyy afterwards, in a separate
- * step that cannot undo the row (formatNewTableRow_).
+ * step that cannot undo the row (formatNewTableRows_).
  *
  * idColumn names the column that identifies the new row (for example
  * followup_id), so that step can find it.
@@ -1745,6 +2106,15 @@ function formatDateCellsInRow_(sheet, rowNumber, row, record, headers) {
  *   that could not be set (the row itself was saved).
  */
 function appendRowKeepingTable_(spreadsheet, sheet, record, idColumn) {
+  return appendRowsKeepingTable_(spreadsheet, sheet, [record], idColumn);
+}
+
+/**
+ * appendRowKeepingTable_ for several rows at once, in one request to Sheets
+ * (scheduleFollowups adds dozens on its first run). Each record must carry
+ * its own id in idColumn.
+ */
+function appendRowsKeepingTable_(spreadsheet, sheet, records, idColumn) {
   if (typeof Sheets === "undefined") {
     throw new Error(
       'The "Google Sheets API" advanced service is off. In the Apps Script editor, open ' +
@@ -1754,7 +2124,9 @@ function appendRowKeepingTable_(spreadsheet, sheet, record, idColumn) {
   const spreadsheetId = spreadsheet.getId();
   const table = findTable_(spreadsheetId, sheet.getSheetId());
   if (!table) {
-    appendByHeaders_(sheet, record);
+    records.forEach(function (record) {
+      appendByHeaders_(sheet, record);
+    });
     return "";
   }
 
@@ -1765,10 +2137,14 @@ function appendRowKeepingTable_(spreadsheet, sheet, record, idColumn) {
   });
   const names = columnNames.length > 0 ? columnNames : getHeaders_(sheet);
   const timeZone = spreadsheet.getSpreadsheetTimeZone();
-  const cells = names.map(function (name) {
-    return Object.prototype.hasOwnProperty.call(record, name)
-      ? toCellData_(record[name], timeZone)
-      : {};
+  const rows = records.map(function (record) {
+    return {
+      values: names.map(function (name) {
+        return Object.prototype.hasOwnProperty.call(record, name)
+          ? toCellData_(record[name], timeZone)
+          : {};
+      }),
+    };
   });
 
   Sheets.Spreadsheets.batchUpdate(
@@ -1781,7 +2157,7 @@ function appendRowKeepingTable_(spreadsheet, sheet, record, idColumn) {
             // Followups, and Sheets answers "No grid with id: 0".
             sheetId: sheet.getSheetId(),
             tableId: table.tableId,
-            rows: [{ values: cells }],
+            rows: rows,
             fields: "userEnteredValue",
           },
         },
@@ -1789,45 +2165,49 @@ function appendRowKeepingTable_(spreadsheet, sheet, record, idColumn) {
     },
     spreadsheetId
   );
-  return formatNewTableRow_(sheet, record, idColumn, typedColumnNames_(table), timeZone);
+  return formatNewTableRows_(sheet, records, idColumn, typedColumnNames_(table), timeZone);
 }
 
 /**
- * Gives the date cells of a row just added to a Table their display format
+ * Gives the date cells of rows just added to a Table their display format
  * (dd/mm/yyyy, or dd/mm/yyyy hh:mm:ss for a timestamp), skipping the Table
- * columns that have a type of their own. The row is found by its id.
+ * columns that have a type of their own. Each row is found by its id.
  *
- * The row is already saved when this runs. If Sheets refuses a format, the
+ * The rows are already saved when this runs. If Sheets refuses a format, the
  * refusal is caught here (flush sends the change straight away, so the
  * refusal cannot surface later and cancel the Audit Log row written next)
  * and returned as a note.
  */
-function formatNewTableRow_(sheet, record, idColumn, typedColumns, timeZone) {
+function formatNewTableRows_(sheet, records, idColumn, typedColumns, timeZone) {
   const headers = getHeaders_(sheet);
   const idIndex = headers.indexOf(idColumn);
   if (!idColumn || idIndex === -1) return "";
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return "";
+
+  // Sheet row number of each id, read in one call. Searching from the bottom
+  // up means a (very unlikely) repeated id resolves to the newest row.
   const ids = sheet.getRange(2, idIndex + 1, lastRow - 1, 1).getValues();
-  let rowNumber = 0;
+  const rowNumberById = {};
   for (let i = ids.length - 1; i >= 0; i--) {
-    if (String(ids[i][0]) === String(record[idColumn])) {
-      rowNumber = i + 2;
-      break;
-    }
+    const id = String(ids[i][0]);
+    if (!rowNumberById[id]) rowNumberById[id] = i + 2;
   }
-  if (rowNumber === 0) return "";
 
   const byFormat = {};
-  headers.forEach(function (name, i) {
-    if (typedColumns.indexOf(name) !== -1) return;
-    if (!Object.prototype.hasOwnProperty.call(record, name)) return;
-    const text = isDate_(record[name]) ? "" : String(record[name]).trim();
-    let format = "";
-    if (isIsoDay_(text)) format = DATE_FORMAT;
-    else if (isoTextToDate_(text, timeZone)) format = TIMESTAMP_FORMAT;
-    if (!format) return;
-    (byFormat[format] = byFormat[format] || []).push(columnLetter_(i + 1) + rowNumber);
+  records.forEach(function (record) {
+    const rowNumber = rowNumberById[String(record[idColumn])];
+    if (!rowNumber) return;
+    headers.forEach(function (name, i) {
+      if (typedColumns.indexOf(name) !== -1) return;
+      if (!Object.prototype.hasOwnProperty.call(record, name)) return;
+      const text = isDate_(record[name]) ? "" : String(record[name]).trim();
+      let format = "";
+      if (isIsoDay_(text)) format = DATE_FORMAT;
+      else if (isoTextToDate_(text, timeZone)) format = TIMESTAMP_FORMAT;
+      if (!format) return;
+      (byFormat[format] = byFormat[format] || []).push(columnLetter_(i + 1) + rowNumber);
+    });
   });
   try {
     Object.keys(byFormat).forEach(function (format) {
@@ -1837,7 +2217,9 @@ function formatNewTableRow_(sheet, record, idColumn, typedColumns, timeZone) {
     return "";
   } catch (err) {
     const note =
-      "The row was saved, but its date display format could not be set: " +
+      (records.length === 1
+        ? "The row was saved, but its date display format could not be set: "
+        : "The rows were saved, but their date display format could not be set: ") +
       (err && err.message ? err.message : err);
     Logger.log(note);
     return note;

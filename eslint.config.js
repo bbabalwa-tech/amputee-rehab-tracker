@@ -28,6 +28,8 @@ const APPS_SCRIPT_GLOBALS = {
   Utilities: "readonly",
   UrlFetchApp: "readonly",
   Logger: "readonly",
+  ScriptApp: "readonly", // the daily trigger (installDailyScheduleTrigger)
+  LockService: "readonly", // one scheduling run at a time (scheduleFollowups)
   // The Sheets API advanced service, switched on in backend/appsscript.json.
   Sheets: "readonly",
 };

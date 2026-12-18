@@ -241,7 +241,7 @@ test("followups 6. the Audit Log gets a create_followup row", () => {
   assert.deepEqual(audit[1].slice(1, 5), ["'" + NURSE, "'create_followup", "'p1", "'Followups"]);
   assert.equal(
     audit[1][5],
-    "'addFollowup week_2 (Demo Clinic): logged as a completed contact, result yes"
+    "'addFollowup week_2 (Demo Clinic): logged as a completed contact, reached"
   );
   assert.equal(
     audit[2][5],
@@ -409,4 +409,22 @@ test("followups 13. a refused display format is reported, and the row and audit 
   assert.doesNotThrow(() => code.endExecution());
   assert.equal(followupRow(code, 1).followup_id, answer.followup_id);
   assert.equal(code.tabs["Audit Log"].rows.length, 2);
+});
+
+test("followups 14. the Audit Log only calls a reached patient a completed contact", () => {
+  const code = setup();
+  const results = ["yes", "no", "partial", ""];
+  results.forEach((result) => {
+    const followup = Object.assign({}, CALLED, { contact_successful: result });
+    if (result === "") delete followup.contact_attempted_date;
+    const answer = post(code, { action: "addFollowup", followup });
+    assert.equal(answer.ok, true, answer.error);
+  });
+  const endings = code.tabs["Audit Log"].rows.slice(1).map((row) => row[5].split(": ")[1]);
+  assert.deepEqual(endings, [
+    "logged as a completed contact, reached",
+    "logged as an attempted contact, no answer",
+    "logged as an attempted contact, partly reached",
+    "scheduled only, no contact logged",
+  ]);
 });

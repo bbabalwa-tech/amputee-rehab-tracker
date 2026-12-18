@@ -81,13 +81,13 @@ test("1. empty tabs: zero counts, no success rate, empty table", () => {
   assert.equal(data.due_soon, 0);
   assert.equal(data.recently_due, 0);
   assert.equal(data.overdue_count, 0);
-  assert.equal(data.in_trouble_count, 0);
+  assert.equal(data.critical_count, 0);
   assert.equal(data.contact_success_rate_30d, null);
   assert.deepEqual(data.overdue_patients, []);
   assert.equal(data.generated_at, NOW.toISOString());
 });
 
-test("2. a mix of due soon, recently due, overdue, in trouble and completed follow-ups", () => {
+test("2. a mix of due soon, recently due, overdue, critical and completed follow-ups", () => {
   const patients = [
     ["p1", "Alice", "0820000001", "active", "Dr A"],
     ["p2", "Bongi", "0820000002", "active", "Dr B"],
@@ -100,7 +100,7 @@ test("2. a mix of due soon, recently due, overdue, in trouble and completed foll
     followup("f4", "p2", 8, ""), // in 8 days: not yet
     followup("f5", "p1", -3, ""), // 3 days late: recently due
     followup("f6", "p2", -10, "partial", -9), // 10 days late, partial contact: overdue
-    followup("f7", "p1", -30, ""), // 30 days late: in trouble
+    followup("f7", "p1", -30, ""), // 30 days late: critical
     followup("f8", "p3", -40, "yes", -39), // done: never counted
     followup("f9", "p1", 3, "yes", 0), // done early: not due soon
   ];
@@ -108,12 +108,12 @@ test("2. a mix of due soon, recently due, overdue, in trouble and completed foll
   assert.equal(data.total_active_patients, 3);
   assert.equal(data.due_soon, 3);
   assert.equal(data.recently_due, 1);
-  assert.equal(data.overdue_count, 2, "overdue includes the in-trouble one");
-  assert.equal(data.in_trouble_count, 1);
+  assert.equal(data.overdue_count, 2, "overdue includes the critical one");
+  assert.equal(data.critical_count, 1);
   assert.deepEqual(
     data.overdue_patients.map((r) => [r.patient_id, r.days_overdue, r.tier]),
     [
-      ["p1", 30, "in_trouble"],
+      ["p1", 30, "critical"],
       ["p2", 10, "overdue"],
     ]
   );
@@ -129,7 +129,7 @@ test("2. a mix of due soon, recently due, overdue, in trouble and completed foll
   });
 });
 
-test("3. day boundaries: 7 days late is not overdue, 8 is; 21 is overdue, 22 is in trouble", () => {
+test("3. day boundaries: 7 days late is not overdue, 8 is; 21 is overdue, 22 is critical", () => {
   const patients = [["p1", "Alice", "0820000001", "active", "Dr A"]];
   const followups = [
     followup("a", "p1", -7, ""),
@@ -139,11 +139,11 @@ test("3. day boundaries: 7 days late is not overdue, 8 is; 21 is overdue, 22 is 
   ];
   const data = dashboardFor(patients, followups);
   assert.equal(data.overdue_count, 3);
-  assert.equal(data.in_trouble_count, 1);
+  assert.equal(data.critical_count, 1);
   assert.deepEqual(
     data.overdue_patients.map((r) => [r.days_overdue, r.tier]),
     [
-      [22, "in_trouble"],
+      [22, "critical"],
       [21, "overdue"],
       [8, "overdue"],
     ]
@@ -260,14 +260,14 @@ test("9. only active patients' follow-ups reach the queues and the table", () =>
     followups.push(followup(id + "-due", id, 2, "")); // due soon
     followups.push(followup(id + "-recent", id, -4, "no", -1)); // recently due, tried yesterday
     followups.push(followup(id + "-late", id, -10, "")); // overdue
-    followups.push(followup(id + "-old", id, -40, "no", -2)); // in trouble, tried 2 days ago
+    followups.push(followup(id + "-old", id, -40, "no", -2)); // critical, tried 2 days ago
   });
   const data = dashboardFor(patients, followups);
   assert.equal(data.total_active_patients, 1);
   assert.equal(data.due_soon, 1, "only Alice's");
   assert.equal(data.recently_due, 1, "only Alice's");
   assert.equal(data.overdue_count, 2, "only Alice's two");
-  assert.equal(data.in_trouble_count, 1);
+  assert.equal(data.critical_count, 1);
   assert.deepEqual(
     data.overdue_patients.map((r) => r.full_name),
     ["Alice", "Alice"],
@@ -293,7 +293,7 @@ test("10. seeded Demo Clinic data on 17 Dec 2026 gives the expected numbers", ()
   // DEMO Themba Nkosi's week 2 follow-up, scheduled 14 Dec, no attempt yet.
   assert.equal(data.recently_due, 1);
   assert.equal(data.overdue_count, 6);
-  assert.equal(data.in_trouble_count, 6);
+  assert.equal(data.critical_count, 6);
   assert.equal(data.contact_success_rate_30d, 100);
   assert.deepEqual(
     data.overdue_patients.map((r) => [
@@ -402,7 +402,7 @@ test("15. every open follow-up from today to 30 days late lands on exactly one t
   }
 });
 
-test("16. due soon, recently due and in trouble lists match their counts", () => {
+test("16. due soon, recently due and critical lists match their counts", () => {
   const patients = [
     ["p1", "Alice", "0820000001", "active", "Dr A"],
     ["p2", "Bongi", "0820000002", "active", "Dr B"],
@@ -412,16 +412,16 @@ test("16. due soon, recently due and in trouble lists match their counts", () =>
     followup("b", "p2", 6, ""), // due in 6 days
     followup("c", "p1", -2, "no", -1), // 2 days late, tried once
     followup("d", "p2", -5, ""), // 5 days late
-    followup("e", "p1", -10, ""), // overdue, not in trouble
-    followup("f", "p2", -25, ""), // in trouble
-    followup("g", "p1", -40, ""), // in trouble
+    followup("e", "p1", -10, ""), // overdue, not critical
+    followup("f", "p2", -25, ""), // critical
+    followup("g", "p1", -40, ""), // critical
   ];
   const data = dashboardFor(patients, followups);
   assert.equal(data.due_soon_patients.length, data.due_soon);
   assert.equal(data.recently_due_patients.length, data.recently_due);
-  assert.equal(data.in_trouble_patients.length, data.in_trouble_count);
+  assert.equal(data.critical_patients.length, data.critical_count);
   assert.deepEqual(
-    [data.due_soon, data.recently_due, data.overdue_count, data.in_trouble_count],
+    [data.due_soon, data.recently_due, data.overdue_count, data.critical_count],
     [2, 2, 3, 2]
   );
 
@@ -444,13 +444,13 @@ test("16. due soon, recently due and in trouble lists match their counts", () =>
       ["Alice", 2],
     ]
   );
-  // In trouble is the in-trouble part of the overdue list, in the same order.
+  // The critical list is the critical part of the overdue list, in the same order.
   assert.deepEqual(
-    data.in_trouble_patients,
-    data.overdue_patients.filter((r) => r.tier === "in_trouble")
+    data.critical_patients,
+    data.overdue_patients.filter((r) => r.tier === "critical")
   );
   assert.deepEqual(
-    data.in_trouble_patients.map((r) => r.days_overdue),
+    data.critical_patients.map((r) => r.days_overdue),
     [40, 25]
   );
 });
@@ -465,7 +465,7 @@ test("17. the lists leave out follow-ups for patients who are not active", () =>
   ["p1", "p2", "p3"].forEach((id) => {
     followups.push(followup(id + "-soon", id, 3, ""));
     followups.push(followup(id + "-recent", id, -3, ""));
-    followups.push(followup(id + "-trouble", id, -30, ""));
+    followups.push(followup(id + "-critical", id, -30, ""));
   });
   followups.push(followup("ghost", "no-such-patient", -3, ""));
   const data = dashboardFor(patients, followups);
@@ -473,7 +473,7 @@ test("17. the lists leave out follow-ups for patients who are not active", () =>
     data.due_soon_patients,
     data.recently_due_patients,
     data.overdue_patients,
-    data.in_trouble_patients,
+    data.critical_patients,
   ].forEach((list) => {
     assert.deepEqual(
       list.map((r) => r.patient_id),
@@ -539,7 +539,7 @@ test("20. the contact table: overdue rows then recently due rows stay most late 
   ];
   const followups = [
     followup("a", "p1", -8, "", undefined, "week_6"), // 8 days late: overdue, the least late
-    followup("b", "p2", -30, "", undefined, "month_3"), // in trouble
+    followup("b", "p2", -30, "", undefined, "month_3"), // critical
     followup("c", "p2", -7, "", undefined, "week_2"), // 7 days late: recently due, the most late
     followup("d", "p1", -1, "", undefined, "week_2"), // 1 day late: recently due
   ];
