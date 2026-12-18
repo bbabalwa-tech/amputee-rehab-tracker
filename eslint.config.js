@@ -27,6 +27,8 @@ const APPS_SCRIPT_GLOBALS = {
   Utilities: "readonly",
   UrlFetchApp: "readonly",
   Logger: "readonly",
+  // The Sheets API advanced service, switched on in backend/appsscript.json.
+  Sheets: "readonly",
 };
 
 module.exports = [

@@ -7,19 +7,28 @@
  *
  * Who may use it: every web request must carry a Google sign-in token, and
  * the email address inside that token must be on the Staff tab with
- * active "yes" (section 4). Requests without one are refused.
+ * active "yes" (section 5). Requests without one are refused.
  *
  * What is in this file:
  *   CONFIG                  settings for one client (which Sheet, which tabs, sign-in)
  *   addPatient()            checks and saves one new patient, then writes an audit entry
- *   getDashboardData()      reads both tabs and works out the dashboard numbers
+ *   addFollowup()           checks and saves one follow-up (a scheduled or logged contact)
+ *   getDashboardData()      reads both tabs and works out the dashboard numbers and lists
  *   checkAccess_()          checks the sign-in token and the Staff tab
  *   doPost()                web entry point: every request from the dashboard page
  *   doGet()                 web entry point for opening the URL in a browser: always refuses
+ *   migrateTextDatesToRealDates()      editor button, run once: Patients dates become real dates
+ *   migrateFollowupDatesToRealDates()  editor button, run once: Followups dates become real dates
  *   setupStaffTab()         editor button: creates the Staff tab and adds the owner
  *   testStaffAccess()       editor button: prints whether the owner is allowed in
  *   testAddPatient()        editor button: adds one fake patient
+ *   testAddFollowup()       editor button: logs one fake follow-up for a TEST patient
  *   testGetDashboardData()  editor button: prints the dashboard numbers
+ *
+ * How dates are stored: when a value is written to the Sheet, text shaped like
+ * a date ("2026-12-18") or a UTC timestamp ("2026-12-18T07:30:00.000Z") is
+ * saved as a real date cell, not as text (see toCellValue_ in section 9).
+ * Real date cells sort, filter and show as dd/mm/yyyy in the Sheet.
  *
  * Functions whose names end in an underscore (like toCellValue_) are private
  * helpers. Apps Script hides them from the editor's Run menu and they cannot
@@ -86,6 +95,67 @@ const REQUIRED_FIELDS = ["full_name", "primary_phone"];
 // Fields the server always fills itself. If the caller sends values for these,
 // they are thrown away, so nobody can fake an id, a date or an author.
 const SERVER_FILLED_FIELDS = ["patient_id", "created_at", "updated_at", "created_by"];
+
+// Follow-ups (spec section 2, Tab 2). Fields addFollowup() needs every time.
+const FOLLOWUP_REQUIRED_FIELDS = ["patient_id", "scheduled_date", "followup_type"];
+
+// Follow-up fields the server always fills itself. Values sent by the caller
+// are thrown away, so nobody can fake an id, a completion time or an author.
+const FOLLOWUP_SERVER_FILLED_FIELDS = ["followup_id", "completed_at", "completed_by"];
+
+// The allowed values for each follow-up field that has a dropdown on the
+// Followups tab. These MUST match the tab's dropdowns: the tab rejects any
+// other value, so addFollowup() checks them before writing anything.
+const FOLLOWUP_CHOICES = {
+  followup_type: ["week_2", "week_6", "month_3", "month_6", "year_1", "ad_hoc"],
+  contact_successful: ["yes", "no", "partial"],
+  contact_method: ["phone", "sms", "home_visit", "clinic_visit", "next_of_kin"],
+  socket_fit_ok: ["yes", "no", "unknown"],
+  device_in_use: ["yes", "no", "unknown"],
+  pain_reported: ["yes", "no", "unknown"],
+  skin_damage_reported: ["yes", "no", "unknown"],
+  action_needed: [
+    "none",
+    "book_fitting_adjustment",
+    "book_repair",
+    "home_visit",
+    "escalate_clinical",
+  ],
+};
+
+// Follow-up fields that must be a calendar date written as YYYY-MM-DD.
+const FOLLOWUP_DATE_FIELDS = ["scheduled_date", "contact_attempted_date"];
+
+// Which columns hold dates, per tab. The two migration functions (section 7)
+// use these lists. "dates" are calendar days (shown as 18/12/2026);
+// "timestamps" are moments in time (shown as 18/12/2026 09:30:00).
+const PATIENT_DATE_COLUMNS = {
+  dates: [
+    "date_of_birth",
+    "amputation_date",
+    "assessment_date",
+    "fitting_date",
+    "consent_signed_date",
+  ],
+  timestamps: ["created_at", "updated_at"],
+};
+const FOLLOWUP_DATE_COLUMNS = {
+  dates: ["scheduled_date", "contact_attempted_date"],
+  timestamps: ["completed_at"],
+};
+
+// Text shapes that are written to the Sheet as real dates (see toCellValue_).
+const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T.*Z$/;
+
+// How date cells are shown in the Sheet. This is the South African order
+// (day/month/year), the same one the Sheet's en_GB locale uses.
+const DATE_FORMAT = "dd/mm/yyyy";
+const TIMESTAMP_FORMAT = "dd/mm/yyyy hh:mm:ss";
+
+// Sheets counts dates as days since 30 December 1899. 1 January 1970 (day 0
+// for JavaScript) is day 25569 in that count.
+const SHEETS_EPOCH_OFFSET_DAYS = 25569;
 
 // ---------------------------------------------------------------------------
 // 2. Add a patient
@@ -159,28 +229,192 @@ function addPatient(patientData, actorEmail) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Dashboard numbers
+// 3. Add a follow-up
+// ---------------------------------------------------------------------------
+/**
+ * Saves one follow-up to the Followups tab and records it in the Audit Log.
+ *
+ * A follow-up row is one contact with a patient: either one still planned
+ * (only scheduled_date filled in) or one that was tried (contact_successful
+ * filled in). The dashboard's "Called" and "Attempted" buttons send a row of
+ * the second kind, with the same patient_id, followup_type and scheduled_date
+ * as the overdue row they were pressed on. When contact_successful is "yes",
+ * that closes the planned contact (see buildDashboard_ in section 4).
+ *
+ * @param {Object} followupData  Keys are Followups tab column names, for example
+ *   { patient_id: "...", scheduled_date: "2026-12-04", followup_type: "week_2",
+ *     contact_successful: "yes", contact_method: "phone",
+ *     contact_attempted_date: "2026-12-18" }.
+ *   Dates must be written as YYYY-MM-DD.
+ * @param {string} actorEmail  The signed-in staff member's email. Left out
+ *   when run from the editor, where the owner's email is used instead.
+ * @return {Object} { ok: true, followup_id, contact_logged } or { ok: false, error }
+ */
+function addFollowup(followupData, actorEmail) {
+  try {
+    // Step 1: make sure we were given an object.
+    if (!followupData || typeof followupData !== "object" || Array.isArray(followupData)) {
+      return { ok: false, error: "followupData must be an object with follow-up fields." };
+    }
+
+    // Step 2: required fields.
+    const missing = FOLLOWUP_REQUIRED_FIELDS.filter(function (field) {
+      return isBlank_(followupData[field]);
+    });
+    if (missing.length > 0) {
+      return { ok: false, error: "Missing required field(s): " + missing.join(", ") + "." };
+    }
+
+    // Step 3: copy the caller's fields, dropping the ones only the server fills.
+    const record = {};
+    Object.keys(followupData).forEach(function (key) {
+      if (FOLLOWUP_SERVER_FILLED_FIELDS.indexOf(key) === -1) {
+        record[key] = followupData[key];
+      }
+    });
+    record.patient_id = cleanText_(record.patient_id);
+
+    // Step 4: dropdown fields must hold one of the allowed values. Capitals
+    // and spaces are tidied first, so " Yes" is saved as "yes".
+    const choiceProblem = checkChoices_(record, FOLLOWUP_CHOICES);
+    if (choiceProblem) return { ok: false, error: choiceProblem };
+
+    // Step 5: date fields must be real calendar dates written as YYYY-MM-DD.
+    for (let i = 0; i < FOLLOWUP_DATE_FIELDS.length; i++) {
+      const field = FOLLOWUP_DATE_FIELDS[i];
+      if (isBlank_(record[field])) continue;
+      const text = cleanText_(record[field]);
+      if (!parseIsoDay_(text)) {
+        return {
+          ok: false,
+          error: field + " must be a date written as YYYY-MM-DD, for example 2026-12-18.",
+        };
+      }
+      record[field] = text;
+    }
+
+    // Step 6: a logged contact needs the day it was tried, or the 30-day
+    // success rate (which counts by contact_attempted_date) would miss it.
+    const contactLogged = !isBlank_(record.contact_successful);
+    if (contactLogged && isBlank_(record.contact_attempted_date)) {
+      return {
+        ok: false,
+        error: "contact_attempted_date is required when contact_successful is filled in.",
+      };
+    }
+
+    // Step 7: the patient must exist.
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const patientsSheet = getTab_(spreadsheet, CONFIG.PATIENTS_TAB);
+    if (!patientExists_(patientsSheet, record.patient_id)) {
+      return {
+        ok: false,
+        error:
+          "No patient with patient_id " + record.patient_id + " was found on the Patients tab.",
+      };
+    }
+
+    // Step 8: server-filled fields.
+    const now = new Date().toISOString();
+    const userEmail = actorEmail || Session.getEffectiveUser().getEmail();
+    const followupId = Utilities.getUuid();
+    record.followup_id = followupId;
+    record.completed_at = contactLogged ? now : "";
+    record.completed_by = contactLogged ? userEmail : "";
+
+    // Step 9: write the follow-up row, then the audit row.
+    const followupsSheet = getTab_(spreadsheet, CONFIG.FOLLOWUPS_TAB);
+    const auditSheet = getTab_(spreadsheet, CONFIG.AUDIT_TAB);
+    appendRowKeepingTable_(spreadsheet, followupsSheet, record);
+    appendByHeaders_(auditSheet, {
+      timestamp: now,
+      user_email: userEmail,
+      action: "create_followup",
+      patient_id: record.patient_id,
+      tab_affected: CONFIG.FOLLOWUPS_TAB,
+      details:
+        "addFollowup " +
+        record.followup_type +
+        " (" +
+        CONFIG.TENANT_NAME +
+        "): " +
+        (contactLogged
+          ? "logged as a completed contact, result " + record.contact_successful
+          : "scheduled only, no contact logged"),
+    });
+
+    return { ok: true, followup_id: followupId, contact_logged: contactLogged };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Checks every dropdown field that has a value. Returns "" when all are
+ * allowed values (and tidies them to lower case in place), or a message
+ * naming the first field that is not.
+ */
+function checkChoices_(record, choices) {
+  const fields = Object.keys(choices);
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (isBlank_(record[field])) continue;
+    const value = cleanText_(record[field]).toLowerCase();
+    if (choices[field].indexOf(value) === -1) {
+      return field + " must be one of: " + choices[field].join(", ") + ".";
+    }
+    record[field] = value;
+  }
+  return "";
+}
+
+/**
+ * True when the Patients tab has a row with this patient_id. Reads only the
+ * patient_id column, in one call.
+ */
+function patientExists_(patientsSheet, patientId) {
+  if (!patientId) return false;
+  const index = getHeaders_(patientsSheet).indexOf("patient_id");
+  if (index === -1) throw new Error('Tab "Patients" has no patient_id column.');
+  const lastRow = patientsSheet.getLastRow();
+  if (lastRow < 2) return false;
+  const ids = patientsSheet.getRange(2, index + 1, lastRow - 1, 1).getValues();
+  return ids.some(function (row) {
+    return cleanText_(row[0]) === patientId;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 4. Dashboard numbers
 // ---------------------------------------------------------------------------
 /**
  * Reads the Patients and Followups tabs and works out everything the
  * dashboard screen shows (spec section 3).
  *
- * "Open" below means a follow-up whose contact_successful is not "yes"
- * (blank, "no" and "partial" all count as still open).
+ * One planned contact can have several rows on the Followups tab: the row
+ * that scheduled it, then one row per call made about it (the dashboard's
+ * "Called" and "Attempted" buttons each add a row through addFollowup).
+ * Rows with the same patient_id, followup_type and scheduled_date are the
+ * same planned contact. It is "open" until one of its rows has
+ * contact_successful "yes" (blank, "no" and "partial" all leave it open), and
+ * each open planned contact is counted once.
  *
- * The queues, by how many days late an open follow-up is:
+ * The queues, by how many days late an open planned contact is:
  *   due soon       0 to 7 days ahead (due today counts here)
- *   recently due   1 to 7 days late: a count to watch, not on the table yet
+ *   recently due   1 to 7 days late
  *   overdue        more than 7 days late, with in trouble (more than 21)
  *                  as part of it; these are the rows of the overdue table
  *
  * Only ACTIVE patients' follow-ups go into due soon, recently due, overdue,
- * in trouble and the overdue table. A patient marked inactive, deceased or
+ * in trouble and the lists. A patient marked inactive, deceased or
  * lost_to_follow_up never appears there, so nobody is asked to phone them or
- * their family. The success rate still counts every attempt that was made.
+ * their family. The success rate counts every call made (each row with a
+ * contact_attempted_date), for any patient.
  *
  * @return {Object} { ok: true, total_active_patients, due_soon, recently_due,
- *   overdue_count, in_trouble_count, contact_success_rate_30d, overdue_patients,
+ *   overdue_count, in_trouble_count, contact_success_rate_30d,
+ *   contact_attempts_30d, contact_successes_30d, overdue_patients,
+ *   due_soon_patients, recently_due_patients, in_trouble_patients,
  *   generated_at } or { ok: false, error: "..." }
  */
 function getDashboardData() {
@@ -212,7 +446,7 @@ function getDashboardData() {
  * with made-up rows and any date they like.
  */
 function buildDashboard_(patients, followups, today, sheetTimeZone) {
-  // Look up patients by id, so each overdue row can show the name and phone.
+  // Look up patients by id, so each list row can show the name and phone.
   const patientsById = {};
   patients.forEach(function (p) {
     const id = cleanText_(p.patient_id);
@@ -220,20 +454,18 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
   });
 
   const totalActive = patients.filter(isActive_).length;
-
-  let dueSoon = 0;
-  let recentlyDue = 0;
-  let overdue = 0;
-  let inTrouble = 0;
   let attempts30d = 0;
   let successes30d = 0;
-  const overdueRows = [];
 
+  // Step 1: go through every row once. Count calls for the success rate, and
+  // gather rows into planned contacts (see the note above getDashboardData).
+  const planned = {}; // key -> { row, patient, scheduled, closed }
+  const plannedOrder = [];
   followups.forEach(function (f) {
     const successful = cleanText_(f.contact_successful).toLowerCase() === "yes";
 
-    // Success rate: any follow-up whose contact was attempted in the last 30
-    // days (today and 30 days ago both count), open or not.
+    // Success rate: every call made in the last 30 days (today and 30 days
+    // ago both count), open or not.
     const attempted = toDayNumber_(f.contact_attempted_date, sheetTimeZone);
     if (attempted !== null) {
       const daysAgo = today - attempted;
@@ -243,62 +475,92 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
       }
     }
 
-    // The queues only look at open follow-ups with a scheduled date,
-    // for patients who are active. A follow-up whose patient_id matches no
-    // patient is left out too, because we can't tell if they are active.
-    if (successful) return;
-    const patient = patientsById[cleanText_(f.patient_id)];
+    // The queues only look at follow-ups with a scheduled date, for patients
+    // who are active. A follow-up whose patient_id matches no patient is left
+    // out too, because we can't tell if they are active.
+    const patientId = cleanText_(f.patient_id);
+    const patient = patientsById[patientId];
     if (!patient || !isActive_(patient)) return;
     const scheduled = toDayNumber_(f.scheduled_date, sheetTimeZone);
     if (scheduled === null) return;
-    const daysLate = today - scheduled; // negative means still in the future
+
+    const key = [patientId, cleanText_(f.followup_type).toLowerCase(), scheduled].join("|");
+    if (!planned[key]) {
+      planned[key] = { row: f, patient: patient, scheduled: scheduled, closed: false };
+      plannedOrder.push(key);
+    }
+    if (successful) planned[key].closed = true;
+  });
+
+  // Step 2: put each open planned contact into its queue.
+  const dueSoonRows = [];
+  const recentlyDueRows = [];
+  const overdueRows = [];
+  plannedOrder.forEach(function (key) {
+    const item = planned[key];
+    if (item.closed) return;
+    const daysLate = today - item.scheduled; // negative means still in the future
+    const base = {
+      patient_id: cleanText_(item.row.patient_id),
+      full_name: cleanText_(item.patient.full_name),
+      primary_phone: cleanText_(item.patient.primary_phone),
+      assigned_practitioner: cleanText_(item.patient.assigned_practitioner),
+      followup_type: cleanText_(item.row.followup_type),
+      scheduled_date: dayNumberToText_(item.scheduled),
+    };
 
     if (daysLate <= 0 && -daysLate <= DASHBOARD.DUE_SOON_DAYS) {
-      dueSoon++;
-    }
-    if (daysLate >= 1 && daysLate <= DASHBOARD.RECENTLY_DUE_LOOKBACK_DAYS) {
-      recentlyDue++;
+      dueSoonRows.push(Object.assign(base, { days_until: -daysLate }));
+    } else if (daysLate >= 1 && daysLate <= DASHBOARD.RECENTLY_DUE_LOOKBACK_DAYS) {
+      recentlyDueRows.push(Object.assign(base, { days_late: daysLate }));
     }
     if (daysLate > DASHBOARD.OVERDUE_AFTER_DAYS) {
-      overdue++; // in-trouble follow-ups are counted here too
       const troubled = daysLate > DASHBOARD.IN_TROUBLE_AFTER_DAYS;
-      if (troubled) inTrouble++;
-      overdueRows.push({
-        patient_id: cleanText_(f.patient_id),
-        full_name: cleanText_(patient.full_name),
-        primary_phone: cleanText_(patient.primary_phone),
-        assigned_practitioner: cleanText_(patient.assigned_practitioner),
-        followup_type: cleanText_(f.followup_type),
-        scheduled_date: dayNumberToText_(scheduled),
-        days_overdue: daysLate,
-        tier: troubled ? "in_trouble" : "overdue",
-      });
+      overdueRows.push(
+        Object.assign(base, { days_overdue: daysLate, tier: troubled ? "in_trouble" : "overdue" })
+      );
     }
   });
 
-  // Most overdue first. Same number of days: sort by name so the order
-  // doesn't jump around between page loads.
-  overdueRows.sort(function (a, b) {
-    if (b.days_overdue !== a.days_overdue) return b.days_overdue - a.days_overdue;
-    return a.full_name < b.full_name ? -1 : a.full_name > b.full_name ? 1 : 0;
+  // Step 3: sort. Same number of days: sort by name so the order doesn't
+  // jump around between page loads.
+  sortRows_(dueSoonRows, "days_until", true); // soonest first
+  sortRows_(recentlyDueRows, "days_late", false); // latest first
+  sortRows_(overdueRows, "days_overdue", false); // most overdue first
+  const inTroubleRows = overdueRows.filter(function (row) {
+    return row.tier === "in_trouble";
   });
 
+  const cap = DASHBOARD.MAX_OVERDUE_ROWS;
   return {
     ok: true,
     total_active_patients: totalActive,
-    due_soon: dueSoon,
-    recently_due: recentlyDue,
-    overdue_count: overdue,
-    in_trouble_count: inTrouble,
+    due_soon: dueSoonRows.length,
+    recently_due: recentlyDueRows.length,
+    overdue_count: overdueRows.length, // in-trouble follow-ups are counted here too
+    in_trouble_count: inTroubleRows.length,
     contact_success_rate_30d:
       attempts30d === 0 ? null : Math.round((successes30d / attempts30d) * 100),
-    overdue_patients: overdueRows.slice(0, DASHBOARD.MAX_OVERDUE_ROWS),
+    contact_attempts_30d: attempts30d,
+    contact_successes_30d: successes30d,
+    overdue_patients: overdueRows.slice(0, cap),
+    due_soon_patients: dueSoonRows.slice(0, cap),
+    recently_due_patients: recentlyDueRows.slice(0, cap),
+    in_trouble_patients: inTroubleRows.slice(0, cap),
     generated_at: null, // getDashboardData() fills this in
   };
 }
 
+/** Sorts list rows by a day count (smallest first if ascending), then by name. */
+function sortRows_(rows, field, ascending) {
+  rows.sort(function (a, b) {
+    if (a[field] !== b[field]) return ascending ? a[field] - b[field] : b[field] - a[field];
+    return a.full_name < b.full_name ? -1 : a.full_name > b.full_name ? 1 : 0;
+  });
+}
+
 // ---------------------------------------------------------------------------
-// 4. Who may use the web app
+// 5. Who may use the web app
 // ---------------------------------------------------------------------------
 // How sign-in works, step by step:
 //  1. On the dashboard page, the person presses "Sign in with Google".
@@ -489,7 +751,7 @@ function normaliseEmail_(value) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Web entry points
+// 6. Web entry points
 // ---------------------------------------------------------------------------
 /**
  * Google calls this automatically when someone sends an HTTP POST to the
@@ -498,6 +760,10 @@ function normaliseEmail_(value) {
  *   {"action":"getDashboard","id_token":"eyJhbGciOi..."}
  *   {"action":"addPatient","id_token":"eyJhbGciOi...",
  *    "patient":{"full_name":"Test Person","primary_phone":"0820000000"}}
+ *   {"action":"addFollowup","id_token":"eyJhbGciOi...",
+ *    "followup":{"patient_id":"81dc...","scheduled_date":"2026-12-04",
+ *                "followup_type":"week_2","contact_successful":"yes",
+ *                "contact_method":"phone","contact_attempted_date":"2026-12-18"}}
  *
  * Why POST for reading too: the token must travel with the request. In a GET
  * it would sit in the web address, and web addresses end up in server logs
@@ -540,10 +806,18 @@ function handleRequest_(body) {
       if (data.ok) data.signed_in_as = access.email;
       return data;
     }
-    if (request.action === "addPatient") {
+    if (request.action === "addFollowup") {
+      return addFollowup(request.followup, access.email);
+    }
+    // No action at all means addPatient: that is how requests looked before
+    // there was more than one way to write, so older callers keep working.
+    if (request.action === "addPatient" || isBlank_(request.action)) {
       return addPatient(request.patient, access.email);
     }
-    return refusal_("bad_request", 'Unknown action. Use "getDashboard" or "addPatient".');
+    return refusal_(
+      "bad_request",
+      'Unknown action. Use "getDashboard", "addPatient" or "addFollowup".'
+    );
   } catch (err) {
     // For example Google's token service or the Sheet could not be reached.
     return { ok: false, error: String(err && err.message ? err.message : err) };
@@ -566,7 +840,147 @@ function doGet() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Editor tests
+// 7. Date migration (run once from the editor)
+// ---------------------------------------------------------------------------
+/**
+ * Run this once from the Apps Script editor after deploying this version.
+ * It turns the dates that addPatient saved as text on the Patients tab
+ * ("2025-07-24" and "2026-12-17T14:05:09.123Z") into real date cells, and
+ * sets those columns to show dd/mm/yyyy.
+ *
+ * Safe to run again: a cell that already holds a date is skipped, so a
+ * second run changes nothing. Blank cells are left blank. Text that is not a
+ * date written as YYYY-MM-DD is left as it is and listed in the result as
+ * "unreadable", so someone can fix it by hand.
+ *
+ * @return {Object} { ok: true, changed, skipped, blank, unreadable,
+ *   missing_columns, format_problems } or { ok: false, error }
+ */
+function migrateTextDatesToRealDates() {
+  return runDateMigration_(CONFIG.PATIENTS_TAB, PATIENT_DATE_COLUMNS);
+}
+
+/**
+ * The same as migrateTextDatesToRealDates, for the Followups tab:
+ * scheduled_date, contact_attempted_date and completed_at.
+ */
+function migrateFollowupDatesToRealDates() {
+  return runDateMigration_(CONFIG.FOLLOWUPS_TAB, FOLLOWUP_DATE_COLUMNS);
+}
+
+/**
+ * Does the work for both migration functions.
+ *
+ * Only cells that change are written, in runs of neighbouring rows, one call
+ * per run. Cells that stay text are never rewritten: writing text back
+ * through Apps Script would let Sheets reinterpret it (a phone number could
+ * lose its leading 0).
+ */
+function runDateMigration_(tabName, columns) {
+  try {
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const sheet = getTab_(spreadsheet, tabName);
+    const timeZone = spreadsheet.getSpreadsheetTimeZone();
+    const headers = getHeaders_(sheet);
+    const lastRow = sheet.getLastRow();
+    const values = lastRow < 2 ? [] : sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+
+    const result = {
+      ok: true,
+      tab: tabName,
+      changed: 0,
+      skipped: 0,
+      blank: 0,
+      unreadable: [],
+      missing_columns: [],
+      format_problems: [],
+    };
+
+    const formatFor = {};
+    columns.dates.forEach(function (name) {
+      formatFor[name] = DATE_FORMAT;
+    });
+    columns.timestamps.forEach(function (name) {
+      formatFor[name] = TIMESTAMP_FORMAT;
+    });
+
+    Object.keys(formatFor).forEach(function (name) {
+      const index = headers.indexOf(name);
+      if (index === -1) {
+        result.missing_columns.push(name);
+        return;
+      }
+
+      // Work out the new value of every cell in this column that changes.
+      const changes = []; // { row, value } with row as the Sheet row number
+      values.forEach(function (cells, i) {
+        const cell = cells[index];
+        if (isDate_(cell)) {
+          result.skipped++;
+        } else if (isBlank_(cell)) {
+          result.blank++;
+        } else {
+          const asDate = isoTextToDate_(cleanText_(cell), timeZone);
+          if (asDate) {
+            changes.push({ row: i + 2, value: asDate });
+          } else {
+            result.unreadable.push({ row: i + 2, column: name, value: String(cell) });
+          }
+        }
+      });
+      writeRuns_(sheet, index + 1, changes);
+      result.changed += changes.length;
+
+      // Show the whole column, down to the last row of the tab, as dates, so
+      // rows added later look the same. A Table column with its own date type
+      // may refuse this; that is noted and the migration carries on.
+      try {
+        const rowsBelowHeader = Math.max(sheet.getMaxRows() - 1, 1);
+        sheet.getRange(2, index + 1, rowsBelowHeader, 1).setNumberFormat(formatFor[name]);
+      } catch (err) {
+        result.format_problems.push(name + ": " + (err && err.message ? err.message : err));
+      }
+    });
+
+    Logger.log(
+      tabName +
+        ": changed " +
+        result.changed +
+        " cells, skipped " +
+        result.skipped +
+        " that were already dates, " +
+        result.blank +
+        " blank, " +
+        result.unreadable.length +
+        " unreadable."
+    );
+    Logger.log(JSON.stringify(result, null, 2));
+    return result;
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Writes changed cells in one column. Neighbouring rows are written together
+ * (rows 2, 3 and 4 in one call, row 9 in another), which is much faster than
+ * one call per cell.
+ */
+function writeRuns_(sheet, columnNumber, changes) {
+  let i = 0;
+  while (i < changes.length) {
+    let j = i;
+    while (j + 1 < changes.length && changes[j + 1].row === changes[j].row + 1) j++;
+    const run = changes.slice(i, j + 1).map(function (change) {
+      return [change.value];
+    });
+    sheet.getRange(changes[i].row, columnNumber, run.length, 1).setValues(run);
+    i = j + 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Editor tests
 // ---------------------------------------------------------------------------
 /**
  * Run this ONCE from the Apps Script editor, BEFORE deploying the sign-in
@@ -708,6 +1122,39 @@ function testAddPatient() {
 }
 
 /**
+ * Run this from the Apps Script editor after testAddPatient. It logs one
+ * successful phone call for the first patient whose name starts with "TEST",
+ * as an ad hoc follow-up scheduled for today, and prints the result. Check the
+ * new row at the bottom of the Followups table and the create_followup row in
+ * the Audit Log. Delete both afterwards if you like.
+ */
+function testAddFollowup() {
+  const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+  const testPatient = getRowsAsObjects_(getTab_(spreadsheet, CONFIG.PATIENTS_TAB)).filter(
+    function (p) {
+      return cleanText_(p.full_name).indexOf("TEST") === 0;
+    }
+  )[0];
+  if (!testPatient) {
+    const missing = { ok: false, error: "No TEST patient found. Run testAddPatient first." };
+    Logger.log(JSON.stringify(missing));
+    return missing;
+  }
+  const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
+  const result = addFollowup({
+    patient_id: cleanText_(testPatient.patient_id),
+    scheduled_date: today,
+    followup_type: "ad_hoc",
+    contact_attempted_date: today,
+    contact_successful: "yes",
+    contact_method: "phone",
+    notes: "TEST follow-up from testAddFollowup",
+  });
+  Logger.log(JSON.stringify(result));
+  return result;
+}
+
+/**
  * Run this from the Apps Script editor to see the dashboard numbers for the
  * Sheet as it is now. It reads only; nothing is written.
  */
@@ -718,7 +1165,7 @@ function testGetDashboardData() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Private helpers
+// 9. Private helpers
 // ---------------------------------------------------------------------------
 
 /** True when a value is missing, null, or text made only of spaces. */
@@ -740,13 +1187,157 @@ function getTab_(spreadsheet, tabName) {
  * row 1 has the same name. Keys with no matching header are ignored, and
  * headers with no matching key get an empty cell. Reading the headers each
  * time means the code keeps working if someone reorders the columns.
+ *
+ * Date values become real date cells (see toCellValue_). Those cells are then
+ * given the dd/mm/yyyy display format, so a new row looks like the rows that
+ * the date migration (section 7) already formatted.
  */
 function appendByHeaders_(sheet, record) {
   const headers = getHeaders_(sheet);
+  const timeZone = sheet.getParent().getSpreadsheetTimeZone();
   const row = headers.map(function (key) {
-    return Object.prototype.hasOwnProperty.call(record, key) ? toCellValue_(record[key]) : "";
+    return Object.prototype.hasOwnProperty.call(record, key)
+      ? toCellValue_(record[key], timeZone)
+      : "";
   });
   sheet.appendRow(row);
+  formatDateCellsInRow_(sheet, sheet.getLastRow(), row, record, headers);
+}
+
+/**
+ * Gives the date cells of one row their display format: dd/mm/yyyy for a
+ * date, dd/mm/yyyy hh:mm:ss for a timestamp. Only cells that hold a Date are
+ * touched, in at most two calls (one per format).
+ *
+ * If two requests append at the same moment, getLastRow() could point at the
+ * other request's row. That row's cell in the same column is the same kind
+ * of date, so the format is still right; at worst one row keeps the format
+ * the migration gave the whole column.
+ */
+function formatDateCellsInRow_(sheet, rowNumber, row, record, headers) {
+  const byFormat = {};
+  row.forEach(function (value, i) {
+    if (!isDate_(value)) return;
+    const format = isIsoDay_(record[headers[i]]) ? DATE_FORMAT : TIMESTAMP_FORMAT;
+    (byFormat[format] = byFormat[format] || []).push(columnLetter_(i + 1) + rowNumber);
+  });
+  Object.keys(byFormat).forEach(function (format) {
+    sheet.getRangeList(byFormat[format]).setNumberFormat(format);
+  });
+}
+
+/**
+ * Adds one row to a tab that is a Google Sheets Table (Format > Convert to
+ * table), keeping the new row INSIDE the Table. The Followups tab is one.
+ *
+ * Why not appendRow: appendRow writes to the first empty row under all the
+ * data, and Sheets does not count that row as part of the Table. The row
+ * would sit just below the Table, without its dropdowns, date column type or
+ * banding. The Sheets API's appendCells request takes a tableId and adds the
+ * row to the Table itself (into its first empty row, or a new row at its end).
+ * That request is only in the Sheets API, so it runs through the "Sheets"
+ * advanced service switched on in appsscript.json.
+ *
+ * A tab without a Table falls back to appendByHeaders_, so the function also
+ * works on a copy of the Sheet that was never converted.
+ */
+function appendRowKeepingTable_(spreadsheet, sheet, record) {
+  if (typeof Sheets === "undefined") {
+    throw new Error(
+      'The "Google Sheets API" advanced service is off. In the Apps Script editor, open ' +
+        "Services, add Google Sheets API (version v4, identifier Sheets), then try again."
+    );
+  }
+  const spreadsheetId = spreadsheet.getId();
+  const table = findTable_(spreadsheetId, sheet.getSheetId());
+  if (!table) {
+    appendByHeaders_(sheet, record);
+    return;
+  }
+
+  // Column names in the Table's own order. Each Table column carries its
+  // header name, so the row is built by name, like appendByHeaders_ does.
+  const columnNames = (table.columnProperties || []).map(function (column) {
+    return String(column.columnName || "").trim();
+  });
+  const names = columnNames.length > 0 ? columnNames : getHeaders_(sheet);
+  const timeZone = spreadsheet.getSpreadsheetTimeZone();
+  const cells = names.map(function (name) {
+    return Object.prototype.hasOwnProperty.call(record, name)
+      ? toCellData_(record[name], timeZone)
+      : {};
+  });
+
+  Sheets.Spreadsheets.batchUpdate(
+    {
+      requests: [
+        {
+          appendCells: {
+            tableId: table.tableId,
+            rows: [{ values: cells }],
+            fields: "userEnteredValue,userEnteredFormat.numberFormat",
+          },
+        },
+      ],
+    },
+    spreadsheetId
+  );
+}
+
+/** The first Table on a tab, as the Sheets API describes it, or null. */
+function findTable_(spreadsheetId, sheetId) {
+  const info = Sheets.Spreadsheets.get(spreadsheetId, {
+    fields: "sheets(properties(sheetId),tables(tableId,name,columnProperties))",
+  });
+  const tab = (info.sheets || []).filter(function (s) {
+    return s.properties && s.properties.sheetId === sheetId;
+  })[0];
+  return tab && tab.tables && tab.tables.length > 0 ? tab.tables[0] : null;
+}
+
+/**
+ * Prepares one value for the Sheets API (a "CellData" object), the way
+ * toCellValue_ does for appendRow:
+ *  - "YYYY-MM-DD" becomes a date cell for exactly that day, shown dd/mm/yyyy.
+ *    The API takes dates as a serial number: days since 30 December 1899,
+ *    the start of Sheets' calendar. A whole day has no time, so no time zone
+ *    is involved and the day cannot shift.
+ *  - A UTC timestamp becomes a date-and-time cell showing the Johannesburg
+ *    clock time (timeZone), shown dd/mm/yyyy hh:mm:ss.
+ *  - Other text is sent as stringValue. The API stores a stringValue exactly
+ *    as text and never runs it as a formula, so no apostrophe is needed and
+ *    leading zeros on phone numbers stay.
+ */
+function toCellData_(value, timeZone) {
+  if (value === undefined || value === null) return {};
+  if (typeof value === "number") return { userEnteredValue: { numberValue: value } };
+  if (typeof value === "boolean") return { userEnteredValue: { boolValue: value } };
+  const text = isDate_(value) ? value.toISOString() : String(value).trim();
+  if (text === "") return {};
+
+  const day = parseIsoDay_(text);
+  if (day) {
+    const serial = Date.UTC(day.year, day.month - 1, day.day) / 86400000 + SHEETS_EPOCH_OFFSET_DAYS;
+    return dateCellData_(serial, "DATE", DATE_FORMAT);
+  }
+  const moment = isoTextToDate_(text, timeZone);
+  if (moment) {
+    const localMs = moment.getTime() + timeZoneOffsetMinutes_(moment, timeZone) * 60000;
+    return dateCellData_(
+      localMs / 86400000 + SHEETS_EPOCH_OFFSET_DAYS,
+      "DATE_TIME",
+      TIMESTAMP_FORMAT
+    );
+  }
+  return { userEnteredValue: { stringValue: text } };
+}
+
+/** A CellData object for a date serial number with its display format. */
+function dateCellData_(serial, type, pattern) {
+  return {
+    userEnteredValue: { numberValue: serial },
+    userEnteredFormat: { numberFormat: { type: type, pattern: pattern } },
+  };
 }
 
 /**
@@ -858,17 +1449,116 @@ function dayNumberToText_(dayNumber) {
 }
 
 /**
- * Prepares one value for a cell.
- *  - Text is trimmed and given a leading apostrophe ('), which tells Sheets
- *    "store this exactly as text". That keeps the leading 0 on phone numbers
- *    like 0820000000, and stops text that starts with = from being run as a
- *    formula (a known attack called formula injection).
+ * Prepares one value for a cell written with appendRow or setValues.
+ *  - Text shaped like a date, "2026-12-18", becomes a real date: midnight on
+ *    that day in timeZone (the spreadsheet's time zone, Africa/Johannesburg).
+ *    Midnight in Johannesburg is 22:00 UTC the day before, so a plain
+ *    new Date("2026-12-18") (midnight UTC) would be the wrong instant; see
+ *    dateAtMidnight_.
+ *  - Text shaped like a UTC timestamp, "2026-12-18T07:30:00.000Z" (what
+ *    new Date().toISOString() gives), becomes a real date and time.
+ *  - A Date is stored as it is.
+ *  - Any other text is trimmed and given a leading apostrophe ('), which
+ *    tells Sheets "store this exactly as text". That keeps the leading 0 on
+ *    phone numbers like 0820000000, and stops text that starts with = from
+ *    being run as a formula (a known attack called formula injection).
+ *    Text that looks like a date but is not a real one, like "2026-02-30",
+ *    is kept as text too.
  *  - Numbers and true/false are stored as they are.
  *  - Empty values become an empty cell.
  */
-function toCellValue_(value) {
+function toCellValue_(value, timeZone) {
   if (value === undefined || value === null) return "";
   if (typeof value === "number" || typeof value === "boolean") return value;
+  if (isDate_(value)) return value;
   const text = String(value).trim();
-  return text === "" ? "" : "'" + text;
+  if (text === "") return "";
+  const asDate = isoTextToDate_(text, timeZone);
+  return asDate || "'" + text;
+}
+
+/** True for a real JavaScript Date that holds a valid moment. */
+function isDate_(value) {
+  return Object.prototype.toString.call(value) === "[object Date]" && !isNaN(value.getTime());
+}
+
+/** True for text written exactly as YYYY-MM-DD (an apostrophe in front is ignored). */
+function isIsoDay_(value) {
+  return typeof value === "string" && ISO_DAY_PATTERN.test(cleanText_(value));
+}
+
+/**
+ * Reads "YYYY-MM-DD" text. Returns { year, month, day } when it is a real
+ * calendar date, or null (for any other text, or a date like 2026-02-30).
+ */
+function parseIsoDay_(text) {
+  if (!ISO_DAY_PATTERN.test(text)) return null;
+  const year = Number(text.slice(0, 4));
+  const month = Number(text.slice(5, 7));
+  const day = Number(text.slice(8, 10));
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1) return null;
+  if (check.getUTCDate() !== day) return null;
+  return { year: year, month: month, day: day };
+}
+
+/**
+ * Turns date or timestamp text into a Date, or gives null when the text is
+ * neither (it then stays text). Used when writing rows and by the migration.
+ */
+function isoTextToDate_(text, timeZone) {
+  const day = parseIsoDay_(text);
+  if (day) return dateAtMidnight_(day, timeZone);
+  if (ISO_TIMESTAMP_PATTERN.test(text) && parseIsoDay_(text.slice(0, 10))) {
+    const moment = new Date(text);
+    return isNaN(moment.getTime()) ? null : moment;
+  }
+  return null;
+}
+
+/**
+ * The moment that is midnight at the start of a calendar day in timeZone.
+ * Sheets shows a Date in the spreadsheet's time zone, so this is the Date
+ * that shows as exactly that day, for example 24/07/2025 and never
+ * 23/07/2025.
+ *
+ * How: start from midnight UTC on that day, then move back by the zone's
+ * offset from UTC (2 hours for South Africa). The offset is checked a second
+ * time at the result, for zones whose clocks change for daylight saving.
+ */
+function dateAtMidnight_(day, timeZone) {
+  const midnightUtc = Date.UTC(day.year, day.month - 1, day.day);
+  let offset = timeZoneOffsetMinutes_(new Date(midnightUtc), timeZone);
+  let moment = midnightUtc - offset * 60000;
+  const offsetThen = timeZoneOffsetMinutes_(new Date(moment), timeZone);
+  if (offsetThen !== offset) {
+    offset = offsetThen;
+    moment = midnightUtc - offset * 60000;
+  }
+  return new Date(moment);
+}
+
+/**
+ * How many minutes timeZone is ahead of UTC at a moment: 120 for
+ * Africa/Johannesburg. Utilities.formatDate with the pattern "Z" gives the
+ * offset as text like "+0200".
+ */
+function timeZoneOffsetMinutes_(date, timeZone) {
+  const text = Utilities.formatDate(date, timeZone, "Z");
+  const match = /^([+-])(\d{2}):?(\d{2})$/.exec(text);
+  if (!match) throw new Error("Could not read the time zone offset for " + timeZone + ".");
+  const minutes = Number(match[2]) * 60 + Number(match[3]);
+  return match[1] === "-" ? -minutes : minutes;
+}
+
+/** Column number to letters: 1 is A, 26 is Z, 27 is AA. */
+function columnLetter_(columnNumber) {
+  let letters = "";
+  let n = columnNumber;
+  while (n > 0) {
+    const remainder = (n - 1) % 26;
+    letters = String.fromCharCode(65 + remainder) + letters;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letters;
 }

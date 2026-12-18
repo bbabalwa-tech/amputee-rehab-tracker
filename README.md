@@ -58,11 +58,24 @@ Built so far:
 - Access control: Google sign-in on the dashboard, and an allow list of staff
   in the Staff tab. Anyone not on the list is refused, and refused sign-ins
   are written to the Audit Log. Covered by 20 offline tests.
+- An interactive dashboard: search the table by name, phone or practitioner,
+  filter it by practitioner, click a tile to see the patients behind its
+  number, and log a call from any table row with **Called ✓** or
+  **Attempted** (then Yes, No or Partial). Short messages at the bottom of
+  the screen confirm each save.
+- An `addFollowup` endpoint, live once the web app is redeployed: it adds a
+  follow-up row inside the Followups Table, checks every value against the
+  Sheet's dropdown choices, and writes a matching Audit Log entry. The
+  dashboard's call buttons use it.
+- Dates stored as real dates: new rows save dates as real date cells (shown
+  as dd/mm/yyyy), and two one-time functions convert the dates already in
+  the Patients and Followups tabs. 58 offline tests in all.
 
 Coming next:
 
 - Patient record: one patient's details and full follow-up history.
-- Follow-up form: log the result of each call or visit.
+- Follow-up form: log the full result of each call or visit (socket fit,
+  pain, skin, action needed). The table buttons already log the basic call.
 - Scheduling trigger: a daily job that creates each patient's week 2, week 6,
   month 3, month 6 and year 1 follow-ups from their fitting date.
 
