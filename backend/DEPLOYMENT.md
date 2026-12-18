@@ -371,7 +371,8 @@ deployed" and the **Called ✓** and **Attempted** buttons answer
 7. Run the date migration: follow "Run the date migration once after this
    deploy" below, then come back here.
 8. In the function menu, choose `testAddFollowup` and click **Run**. The
-   **Execution log** shows `{"ok":true,"followup_id":"...","contact_logged":true}`.
+   **Execution log** shows `{"ok":true,"followup_id":"...","contact_logged":true}`
+   and no red `Error` line under it.
 9. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**, tab **Followups**.
    The last row of the Table (inside the coloured Table area, not below it)
    is the new `ad_hoc` follow-up for the TEST patient, with today's date in
@@ -411,12 +412,15 @@ skipped, so a second run reports `changed: 0`.
    starts `Followups: changed`. With the Demo Clinic data, the
    `completed_at` values change; `scheduled_date` and
    `contact_attempted_date` were already real dates, so they are skipped.
-4. If `format_problems` in either result is not empty, it names a column
-   whose display format could not be set. This is expected for the Table's
-   `scheduled_date` column, which has its own date type. The values are
-   still converted. To show that column as dd/mm/yyyy, in the Sheet click
-   the arrow on the `scheduled_date` column header, choose
-   **Edit column type**, and pick the date format you want.
+4. The Followups result lists `"kept_table_format": ["scheduled_date"]`.
+   That column is part of the Followups Table and has its own Date column
+   type, and Google Sheets does not let a script change its display format,
+   so the migration leaves it alone. Its values are still checked. To show
+   it as dd/mm/yyyy, in the Sheet click the arrow on the `scheduled_date`
+   column header, choose **Edit column type**, and pick the date format you
+   want. `format_problems` should be `[]`. If it is not, it names a column
+   whose display format could not be set; the values in that column are
+   still converted and saved.
 5. If `unreadable` is not empty, each entry gives the row, column and value
    that could not be read as a date (for example a typo such as
    `2025-13-01`). Fix those cells by hand in the Sheet, then run the
@@ -430,6 +434,39 @@ skipped, so a second run reports `changed: 0`.
    The dd/mm/yyyy order comes from the Sheet's **United Kingdom** locale
    under **File**, **Settings**. Double-click one of the cells: a calendar
    pops up, which shows it is a real date.
+
+### Fixing a migration run that showed "You can't set the number format of cells in a typed column"
+
+The first version of `migrateFollowupDatesToRealDates` (in the Session 8
+pull request) tried to set dd/mm/yyyy on the Followups Table's
+`scheduled_date` column. Google Sheets refuses that for a column with its
+own type, but only when the run ends, and the refusal throws away every
+change the run made. So the log said `changed 23`, then showed this error,
+and nothing on Followups actually changed. Nothing was damaged either.
+The Patients migration was not affected.
+
+After the fix is merged:
+
+1. Press **Ctrl+Shift+N** to open a private window, open
+   https://script.google.com, sign in as blossworkflows@gmail.com, and open
+   **Amputee Rehab Tracker Backend**.
+2. In another tab of the same window, open `backend/Code.gs` on the `main`
+   branch on GitHub and click **Copy raw file**. In the editor's `Code.gs`,
+   press **Ctrl+A**, **Ctrl+V**, then **Ctrl+S**. (`appsscript.json` did
+   not change.)
+3. Choose `migrateFollowupDatesToRealDates` and click **Run**. The log line
+   says `Followups: changed 23 cells, skipped 54 ...` and ends with
+   `Kept the Table's own date format on: scheduled_date.` There is no red
+   `Error` line.
+4. Run `migrateFollowupDatesToRealDates` again. It says `changed 0`, which
+   proves the 23 changes were saved this time.
+5. Run `migrateTextDatesToRealDates` once. It says `changed 0` (Patients
+   was already done).
+6. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**, tab
+   **Followups**. The `completed_at` column shows dates with times, like
+   `24/07/2025 09:00:00`, not text like `2025-07-24T07:00:00.000Z`.
+7. Carry on from step 8 of "Session 8" above (`testAddFollowup`, then the
+   redeploy as `v5 interactive dashboard and follow-ups`).
 
 ### Checking the interactive dashboard
 
@@ -556,7 +593,7 @@ with made-up rows. No Google account or internet is needed. They need Node.js
 npm test
 ```
 
-3. The last lines should say `# pass 58` and `# fail 0`.
+3. The last lines should say `# pass 61` and `# fail 0`.
 
 ## Security
 

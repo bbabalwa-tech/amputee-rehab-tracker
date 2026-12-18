@@ -96,9 +96,9 @@ function post(code, body) {
   return JSON.parse(output.getContent());
 }
 
-/** The Followups row as an object keyed by column name. */
+/** The Followups row as an object keyed by column name, read as Apps Script would. */
 function followupRow(code, index) {
-  const row = code.tabs.Followups.rows[index];
+  const row = code.tabs.Followups.getRange(index + 1, 1, 1, FOLLOWUP_HEADERS.length).getValues()[0];
   const record = {};
   FOLLOWUP_HEADERS.forEach((h, i) => {
     record[h] = row[i];
@@ -354,4 +354,51 @@ test("followups 11. pressing Called on an overdue row takes it off the dashboard
   assert.equal(after.contact_attempts_30d, 2);
   assert.equal(after.contact_successes_30d, 1);
   assert.equal(after.contact_success_rate_30d, 50);
+});
+
+/** Followups set up like the live Table, where scheduled_date has the Date column type. */
+const TYPED_TABLE = {
+  Followups: {
+    tableId: TABLE_ID,
+    columnNames: FOLLOWUP_HEADERS,
+    columnTypes: { scheduled_date: "DATE" },
+  },
+};
+
+test("followups 12. a typed Date column in the Table: the row and the audit row are both saved", () => {
+  const code = setup({ tables: TYPED_TABLE });
+  const answer = post(code, { action: "addFollowup", followup: CALLED });
+  assert.equal(answer.ok, true, answer.error);
+  assert.equal(answer.format_note, undefined);
+  assert.doesNotThrow(() => code.endExecution(), "nothing is refused when the run ends");
+
+  // Values only: a number format on the typed column would cancel the request.
+  const update = code.sheetsApiCalls.find((c) => c.method === "batchUpdate");
+  assert.equal(update.body.requests[0].appendCells.fields, "userEnteredValue");
+
+  const row = followupRow(code, 1);
+  assert.equal(row.followup_id, answer.followup_id);
+  assert.equal(row.scheduled_date.getTime(), sheetDateCell("2026-12-04").getTime());
+  assert.equal(row.contact_attempted_date.getTime(), sheetDateCell("2026-12-18").getTime());
+  assert.equal(row.completed_at.toISOString(), NOW.toISOString());
+  // Untyped date columns get their display format; scheduled_date keeps its type's.
+  const formats = code.tabs.Followups.numberFormats;
+  assert.equal(formats["2,5"], "dd/mm/yyyy");
+  assert.equal(formats["2,14"], "dd/mm/yyyy hh:mm:ss");
+  assert.equal(formats["2,3"], undefined);
+  assert.equal(code.tabs["Audit Log"].rows.length, 2);
+  assert.match(String(code.tabs["Audit Log"].rows[1][2]), /create_followup$/);
+});
+
+test("followups 13. a refused display format is reported, and the row and audit row stay", () => {
+  const code = setup({ tables: TYPED_TABLE });
+  // contact_attempted_date refuses formats too, but the Sheets API does not
+  // say so, so the backend tries and Sheets says no.
+  code.tabs.Followups.typedColumns.push(5);
+  const answer = post(code, { action: "addFollowup", followup: CALLED });
+  assert.equal(answer.ok, true, answer.error);
+  assert.match(answer.format_note, /^The row was saved, but its date display format/);
+  assert.doesNotThrow(() => code.endExecution());
+  assert.equal(followupRow(code, 1).followup_id, answer.followup_id);
+  assert.equal(code.tabs["Audit Log"].rows.length, 2);
 });

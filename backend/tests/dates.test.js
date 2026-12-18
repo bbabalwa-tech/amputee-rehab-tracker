@@ -141,8 +141,9 @@ test("dates 6. Patients migration converts text dates, leaves the rest, and is s
   assert.deepEqual(after, before);
 });
 
-test("dates 7. Followups migration skips date cells, converts text, and survives a typed Table column", () => {
-  const followups = [
+/** A Followups tab like the live one before the fix: completed_at still text. */
+function oldFollowupsTab() {
+  return [
     ["followup_id", "patient_id", "scheduled_date", "contact_attempted_date", "completed_at"],
     [
       "f1",
@@ -154,18 +155,65 @@ test("dates 7. Followups migration skips date cells, converts text, and survives
     ["f2", "p1", sheetDateCell("2026-12-04"), "", ""],
     ["f3", "p1", "2026-12-20", "", ""],
   ];
-  const code = loadCode({ now: NOW, tabs: { Followups: followups } });
-  code.tabs.Followups.refuseNumberFormat = true;
+}
+
+/** The Followups Table as the live Sheet has it: only scheduled_date has a type. */
+const FOLLOWUPS_TABLE = {
+  Followups: {
+    tableId: "1391324416",
+    columnNames: oldFollowupsTab()[0],
+    columnTypes: { scheduled_date: "DATE" },
+  },
+};
+
+test("dates 7. Followups migration converts text, keeps the typed Table column's format, and the change sticks", () => {
+  const code = loadCode({
+    now: NOW,
+    tabs: { Followups: oldFollowupsTab() },
+    tables: FOLLOWUPS_TABLE,
+  });
   const result = JSON.parse(JSON.stringify(code.migrateFollowupDatesToRealDates()));
   assert.equal(result.ok, true);
   assert.equal(result.changed, 2); // f1 completed_at and f3 scheduled_date
   assert.equal(result.skipped, 3);
-  assert.equal(result.format_problems.length, 3, "noted, not fatal");
-  assert.equal(code.tabs.Followups.rows[3][2].toISOString(), "2026-12-19T22:00:00.000Z");
+  assert.deepEqual(result.kept_table_format, ["scheduled_date"]);
+  assert.deepEqual(result.format_problems, [], "the typed column is not even tried");
+  // The end of the run (when Apps Script sends what is left) is refused nothing.
+  assert.doesNotThrow(() => code.endExecution());
+
+  const sheet = code.tabs.Followups;
+  assert.equal(sheet.rows[3][2].toISOString(), "2026-12-19T22:00:00.000Z");
+  assert.equal(sheet.rows[1][4].toISOString(), "2025-07-24T09:00:00.000Z");
+  assert.equal(sheet.numberFormats["2,5"], "dd/mm/yyyy hh:mm:ss");
+  assert.equal(sheet.numberFormats["2,4"], "dd/mm/yyyy");
+  assert.equal(sheet.numberFormats["2,3"], undefined, "scheduled_date keeps its own type");
 
   const again = JSON.parse(JSON.stringify(code.migrateFollowupDatesToRealDates()));
   assert.equal(again.changed, 0);
   assert.equal(again.skipped, 5);
+});
+
+test("dates 9. a refused column format is reported and cannot undo the converted values", () => {
+  // Without the Sheets service the migration cannot see which column is
+  // typed, so it tries scheduled_date and Sheets refuses. Before the fix,
+  // that refusal came at the end of the run and threw away every change
+  // while the result still said they were made.
+  const code = loadCode({
+    now: NOW,
+    tabs: { Followups: oldFollowupsTab() },
+    tables: FOLLOWUPS_TABLE,
+    noSheetsService: true,
+  });
+  const result = JSON.parse(JSON.stringify(code.migrateFollowupDatesToRealDates()));
+  assert.equal(result.ok, true);
+  assert.equal(result.changed, 2);
+  assert.equal(result.format_problems.length, 1);
+  assert.match(result.format_problems[0], /^scheduled_date: You can't set the number format/);
+  assert.doesNotThrow(() => code.endExecution());
+
+  const sheet = code.tabs.Followups;
+  assert.equal(sheet.rows[1][4].toISOString(), "2025-07-24T09:00:00.000Z", "converted value kept");
+  assert.equal(sheet.numberFormats["2,5"], "dd/mm/yyyy hh:mm:ss", "later columns still formatted");
 });
 
 test("dates 8. migration writes neighbouring changed rows together and reports a missing tab", () => {

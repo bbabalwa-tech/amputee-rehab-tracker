@@ -248,7 +248,9 @@ function addPatient(patientData, actorEmail) {
  *   Dates must be written as YYYY-MM-DD.
  * @param {string} actorEmail  The signed-in staff member's email. Left out
  *   when run from the editor, where the owner's email is used instead.
- * @return {Object} { ok: true, followup_id, contact_logged } or { ok: false, error }
+ * @return {Object} { ok: true, followup_id, contact_logged } (plus format_note
+ *   when the row was saved but a date display format could not be set), or
+ *   { ok: false, error }
  */
 function addFollowup(followupData, actorEmail) {
   try {
@@ -325,7 +327,7 @@ function addFollowup(followupData, actorEmail) {
     // Step 9: write the follow-up row, then the audit row.
     const followupsSheet = getTab_(spreadsheet, CONFIG.FOLLOWUPS_TAB);
     const auditSheet = getTab_(spreadsheet, CONFIG.AUDIT_TAB);
-    appendRowKeepingTable_(spreadsheet, followupsSheet, record);
+    const formatNote = appendRowKeepingTable_(spreadsheet, followupsSheet, record, "followup_id");
     appendByHeaders_(auditSheet, {
       timestamp: now,
       user_email: userEmail,
@@ -343,7 +345,9 @@ function addFollowup(followupData, actorEmail) {
           : "scheduled only, no contact logged"),
     });
 
-    return { ok: true, followup_id: followupId, contact_logged: contactLogged };
+    const answer = { ok: true, followup_id: followupId, contact_logged: contactLogged };
+    if (formatNote) answer.format_note = formatNote;
+    return answer;
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -853,8 +857,13 @@ function doGet() {
  * date written as YYYY-MM-DD is left as it is and listed in the result as
  * "unreadable", so someone can fix it by hand.
  *
+ * A column that belongs to a Google Sheets Table and has its own column
+ * type (the Followups Table's scheduled_date is a Date column) keeps the
+ * format of that type: Sheets does not let a script change it. Such columns
+ * are listed in kept_table_format. Their values are still converted.
+ *
  * @return {Object} { ok: true, changed, skipped, blank, unreadable,
- *   missing_columns, format_problems } or { ok: false, error }
+ *   missing_columns, kept_table_format, format_problems } or { ok: false, error }
  */
 function migrateTextDatesToRealDates() {
   return runDateMigration_(CONFIG.PATIENTS_TAB, PATIENT_DATE_COLUMNS);
@@ -893,6 +902,7 @@ function runDateMigration_(tabName, columns) {
       blank: 0,
       unreadable: [],
       missing_columns: [],
+      kept_table_format: [],
       format_problems: [],
     };
 
@@ -904,12 +914,21 @@ function runDateMigration_(tabName, columns) {
       formatFor[name] = TIMESTAMP_FORMAT;
     });
 
+    // A column that is part of a Google Sheets Table and has its own type
+    // (Edit column type) refuses any display format set by a script. Those
+    // columns keep the format of their type, so the migration leaves them.
+    const typedColumns = typedColumnsOnTab_(spreadsheet, sheet);
+
+    // Pass 1: write the converted values.
+    const foundColumns = []; // { name, index } for each column on the tab
+    let pendingChanges = 0;
     Object.keys(formatFor).forEach(function (name) {
       const index = headers.indexOf(name);
       if (index === -1) {
         result.missing_columns.push(name);
         return;
       }
+      foundColumns.push({ name: name, index: index });
 
       // Work out the new value of every cell in this column that changes.
       const changes = []; // { row, value } with row as the Sheet row number
@@ -929,16 +948,45 @@ function runDateMigration_(tabName, columns) {
         }
       });
       writeRuns_(sheet, index + 1, changes);
-      result.changed += changes.length;
+      pendingChanges += changes.length;
+    });
 
-      // Show the whole column, down to the last row of the tab, as dates, so
-      // rows added later look the same. A Table column with its own date type
-      // may refuse this; that is noted and the migration carries on.
+    // Save the values now. Apps Script holds writes back and sends them to
+    // the Sheet in one batch, usually when the run ends. If Sheets refuses
+    // anything in that batch, the whole batch is thrown away, values
+    // included, and the error only shows in the log after the run. Sending
+    // the values on their own first means a formatting problem in pass 2
+    // can no longer undo them, and "changed" only counts what was saved.
+    try {
+      SpreadsheetApp.flush();
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          "No dates were changed on the " +
+          tabName +
+          " tab, because Google Sheets refused the update: " +
+          (err && err.message ? err.message : err),
+      };
+    }
+    result.changed = pendingChanges;
+
+    // Pass 2: show the whole column, down to the last row of the tab, as
+    // dates, so rows added later look the same. Each column is saved on its
+    // own (flush), so one refusal is reported and cannot undo the others.
+    foundColumns.forEach(function (column) {
+      if (typedColumns.indexOf(column.name) !== -1) {
+        result.kept_table_format.push(column.name);
+        return;
+      }
       try {
         const rowsBelowHeader = Math.max(sheet.getMaxRows() - 1, 1);
-        sheet.getRange(2, index + 1, rowsBelowHeader, 1).setNumberFormat(formatFor[name]);
+        sheet
+          .getRange(2, column.index + 1, rowsBelowHeader, 1)
+          .setNumberFormat(formatFor[column.name]);
+        SpreadsheetApp.flush();
       } catch (err) {
-        result.format_problems.push(name + ": " + (err && err.message ? err.message : err));
+        result.format_problems.push(column.name + ": " + (err && err.message ? err.message : err));
       }
     });
 
@@ -952,7 +1000,10 @@ function runDateMigration_(tabName, columns) {
         result.blank +
         " blank, " +
         result.unreadable.length +
-        " unreadable."
+        " unreadable." +
+        (result.kept_table_format.length > 0
+          ? " Kept the Table's own date format on: " + result.kept_table_format.join(", ") + "."
+          : "")
     );
     Logger.log(JSON.stringify(result, null, 2));
     return result;
@@ -1238,10 +1289,23 @@ function formatDateCellsInRow_(sheet, rowNumber, row, record, headers) {
  * That request is only in the Sheets API, so it runs through the "Sheets"
  * advanced service switched on in appsscript.json.
  *
+ * Only values are sent, not display formats. A Table column with its own
+ * type (Edit column type, like the Date type on scheduled_date) refuses any
+ * format sent by a script, and that refusal would cancel the whole request,
+ * row included. So the row goes in with values only, and the date columns
+ * that have no type of their own get dd/mm/yyyy afterwards, in a separate
+ * step that cannot undo the row (formatNewTableRow_).
+ *
+ * idColumn names the column that identifies the new row (for example
+ * followup_id), so that step can find it.
+ *
  * A tab without a Table falls back to appendByHeaders_, so the function also
  * works on a copy of the Sheet that was never converted.
+ *
+ * @return {string} "" when all went well, or a note about a display format
+ *   that could not be set (the row itself was saved).
  */
-function appendRowKeepingTable_(spreadsheet, sheet, record) {
+function appendRowKeepingTable_(spreadsheet, sheet, record, idColumn) {
   if (typeof Sheets === "undefined") {
     throw new Error(
       'The "Google Sheets API" advanced service is off. In the Apps Script editor, open ' +
@@ -1252,7 +1316,7 @@ function appendRowKeepingTable_(spreadsheet, sheet, record) {
   const table = findTable_(spreadsheetId, sheet.getSheetId());
   if (!table) {
     appendByHeaders_(sheet, record);
-    return;
+    return "";
   }
 
   // Column names in the Table's own order. Each Table column carries its
@@ -1275,13 +1339,98 @@ function appendRowKeepingTable_(spreadsheet, sheet, record) {
           appendCells: {
             tableId: table.tableId,
             rows: [{ values: cells }],
-            fields: "userEnteredValue,userEnteredFormat.numberFormat",
+            fields: "userEnteredValue",
           },
         },
       ],
     },
     spreadsheetId
   );
+  return formatNewTableRow_(sheet, record, idColumn, typedColumnNames_(table), timeZone);
+}
+
+/**
+ * Gives the date cells of a row just added to a Table their display format
+ * (dd/mm/yyyy, or dd/mm/yyyy hh:mm:ss for a timestamp), skipping the Table
+ * columns that have a type of their own. The row is found by its id.
+ *
+ * The row is already saved when this runs. If Sheets refuses a format, the
+ * refusal is caught here (flush sends the change straight away, so the
+ * refusal cannot surface later and cancel the Audit Log row written next)
+ * and returned as a note.
+ */
+function formatNewTableRow_(sheet, record, idColumn, typedColumns, timeZone) {
+  const headers = getHeaders_(sheet);
+  const idIndex = headers.indexOf(idColumn);
+  if (!idColumn || idIndex === -1) return "";
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return "";
+  const ids = sheet.getRange(2, idIndex + 1, lastRow - 1, 1).getValues();
+  let rowNumber = 0;
+  for (let i = ids.length - 1; i >= 0; i--) {
+    if (String(ids[i][0]) === String(record[idColumn])) {
+      rowNumber = i + 2;
+      break;
+    }
+  }
+  if (rowNumber === 0) return "";
+
+  const byFormat = {};
+  headers.forEach(function (name, i) {
+    if (typedColumns.indexOf(name) !== -1) return;
+    if (!Object.prototype.hasOwnProperty.call(record, name)) return;
+    const text = isDate_(record[name]) ? "" : String(record[name]).trim();
+    let format = "";
+    if (isIsoDay_(text)) format = DATE_FORMAT;
+    else if (isoTextToDate_(text, timeZone)) format = TIMESTAMP_FORMAT;
+    if (!format) return;
+    (byFormat[format] = byFormat[format] || []).push(columnLetter_(i + 1) + rowNumber);
+  });
+  try {
+    Object.keys(byFormat).forEach(function (format) {
+      sheet.getRangeList(byFormat[format]).setNumberFormat(format);
+    });
+    SpreadsheetApp.flush();
+    return "";
+  } catch (err) {
+    const note =
+      "The row was saved, but its date display format could not be set: " +
+      (err && err.message ? err.message : err);
+    Logger.log(note);
+    return note;
+  }
+}
+
+/**
+ * The names of a Table's columns that have a type of their own (set with
+ * Edit column type in Sheets), as the Sheets API lists them. Sheets does not
+ * let a script set the display format of cells in those columns.
+ */
+function typedColumnNames_(table) {
+  return ((table && table.columnProperties) || [])
+    .filter(function (column) {
+      return column.columnType && column.columnType !== "COLUMN_TYPE_UNSPECIFIED";
+    })
+    .map(function (column) {
+      return String(column.columnName || "").trim();
+    });
+}
+
+/**
+ * typedColumnNames_ for the Table on a tab, or [] when the tab has no Table
+ * or the Sheets advanced service is off or cannot be reached. With [] the
+ * migration still tries every column and reports any refusal.
+ */
+function typedColumnsOnTab_(spreadsheet, sheet) {
+  if (typeof Sheets === "undefined") return [];
+  try {
+    return typedColumnNames_(findTable_(spreadsheet.getId(), sheet.getSheetId()));
+  } catch (err) {
+    Logger.log(
+      "Could not read the Table column types: " + (err && err.message ? err.message : err)
+    );
+    return [];
+  }
 }
 
 /** The first Table on a tab, as the Sheets API describes it, or null. */
@@ -1296,14 +1445,16 @@ function findTable_(spreadsheetId, sheetId) {
 }
 
 /**
- * Prepares one value for the Sheets API (a "CellData" object), the way
- * toCellValue_ does for appendRow:
- *  - "YYYY-MM-DD" becomes a date cell for exactly that day, shown dd/mm/yyyy.
- *    The API takes dates as a serial number: days since 30 December 1899,
- *    the start of Sheets' calendar. A whole day has no time, so no time zone
- *    is involved and the day cannot shift.
- *  - A UTC timestamp becomes a date-and-time cell showing the Johannesburg
- *    clock time (timeZone), shown dd/mm/yyyy hh:mm:ss.
+ * Prepares one value for the Sheets API (a "CellData" object holding only a
+ * value), the way toCellValue_ does for appendRow:
+ *  - "YYYY-MM-DD" becomes the date serial for exactly that day. The API takes
+ *    dates as a serial number: days since 30 December 1899, the start of
+ *    Sheets' calendar. A whole day has no time, so no time zone is involved
+ *    and the day cannot shift.
+ *  - A UTC timestamp becomes the serial for the Johannesburg clock time
+ *    (timeZone) at that moment.
+ *    The display format (dd/mm/yyyy) is not sent here; see
+ *    appendRowKeepingTable_ for why and where it is set.
  *  - Other text is sent as stringValue. The API stores a stringValue exactly
  *    as text and never runs it as a formula, so no apostrophe is needed and
  *    leading zeros on phone numbers stay.
@@ -1318,26 +1469,14 @@ function toCellData_(value, timeZone) {
   const day = parseIsoDay_(text);
   if (day) {
     const serial = Date.UTC(day.year, day.month - 1, day.day) / 86400000 + SHEETS_EPOCH_OFFSET_DAYS;
-    return dateCellData_(serial, "DATE", DATE_FORMAT);
+    return { userEnteredValue: { numberValue: serial } };
   }
   const moment = isoTextToDate_(text, timeZone);
   if (moment) {
     const localMs = moment.getTime() + timeZoneOffsetMinutes_(moment, timeZone) * 60000;
-    return dateCellData_(
-      localMs / 86400000 + SHEETS_EPOCH_OFFSET_DAYS,
-      "DATE_TIME",
-      TIMESTAMP_FORMAT
-    );
+    return { userEnteredValue: { numberValue: localMs / 86400000 + SHEETS_EPOCH_OFFSET_DAYS } };
   }
   return { userEnteredValue: { stringValue: text } };
-}
-
-/** A CellData object for a date serial number with its display format. */
-function dateCellData_(serial, type, pattern) {
-  return {
-    userEnteredValue: { numberValue: serial },
-    userEnteredFormat: { numberFormat: { type: type, pattern: pattern } },
-  };
 }
 
 /**
