@@ -4,11 +4,11 @@
  *
  * app.js expects a browser: as soon as it loads it looks up page elements and
  * starts loading Google's sign-in library. Here it is loaded into a separate
- * Node "context" (a sandbox) with a pretend `document` that answers every
- * lookup with a blank element and does nothing. That is enough for app.js to
- * load without errors, and then the plain functions inside it (the ones that
- * only turn data into other data) can be called and checked. Nothing is drawn
- * and no network call is made.
+ * Node "context" (a sandbox) with a small pretend page from fake-dom.js. That
+ * is enough for app.js to load without errors. Then the plain functions
+ * inside it (the ones that only turn data into other data) can be called and
+ * checked, and the table can be built and clicked through. Nothing is drawn,
+ * and the network call is replaced by a stand-in, so nothing is sent.
  *
  * Run from the repo folder:   npm test
  */
@@ -17,33 +17,37 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { makeDocument, click, pressKey } = require("./fake-dom");
 
 const APP_PATH = path.join(__dirname, "..", "..", "app.js");
 
-/** A blank page element that accepts anything app.js does to it at start-up. */
-function fakeElement() {
-  return {
-    hidden: false,
-    textContent: "",
-    addEventListener() {},
-    appendChild() {},
-    setAttribute() {},
-  };
-}
-
-/** Loads app.js into a sandbox and returns the sandbox, to reach its functions. */
+/**
+ * Loads app.js into a sandbox with a fresh pretend page and returns the
+ * sandbox, to reach its functions, and the page's document. setTimeout is
+ * replaced by a list the test can run on demand (timers.flush()), so a test
+ * never has to wait for real time to pass.
+ */
 function loadPage() {
+  const document = makeDocument();
+  const timers = {
+    pending: [],
+    flush() {
+      const due = this.pending;
+      this.pending = [];
+      due.forEach((callback) => callback());
+    },
+  };
   const sandbox = vm.createContext({
     window: {},
-    document: {
-      getElementById: () => fakeElement(),
-      querySelectorAll: () => [],
-      createElement: () => fakeElement(),
-      head: fakeElement(),
+    document,
+    setTimeout: (callback) => {
+      timers.pending.push(callback);
+      return timers.pending.length;
     },
+    clearTimeout: () => {},
   });
   vm.runInContext(fs.readFileSync(APP_PATH, "utf8"), sandbox, { filename: "app.js" });
-  return sandbox;
+  return { page: sandbox, document, timers };
 }
 
 /**
@@ -55,7 +59,7 @@ function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-const page = loadPage();
+const { page } = loadPage();
 
 /** One row as the server sends it in any of the three lists. */
 function serverRow(name, extra) {
@@ -99,7 +103,7 @@ test("page 1. contact table: late rows first, then due soon rows, sorted most ur
   assert.ok(Object.is(rows[3].days_late, 0));
 });
 
-test("page 2. a due soon row keeps what the Called and Attempted buttons send", () => {
+test("page 2. a due soon row keeps what the Log call button sends", () => {
   const [row] = page.contactTableRows({
     due_soon_patients: [serverRow("Grace", { followup_type: "week_6", days_until: 3 })],
   });
@@ -136,4 +140,310 @@ test("page 5. every status the table can show has a badge", () => {
   // The CSS rule for the new badge exists.
   const css = fs.readFileSync(path.join(__dirname, "..", "..", "style.css"), "utf8");
   assert.match(css, /\.badge-due-soon\s*\{/);
+});
+
+// ---------------------------------------------------------------------------
+// The Log call button and its "Did you reach them?" question
+// ---------------------------------------------------------------------------
+
+/** Three rows like today's demo data: one late, one recently due, one due soon. */
+function demoRows() {
+  return {
+    overdue_patients: [serverRow("DEMO Ayanda Mthembu", { days_overdue: 30, tier: "in_trouble" })],
+    recently_due_patients: [serverRow("DEMO Themba Nkosi", { days_late: 3 })],
+    due_soon_patients: [serverRow("DEMO Grace Adams", { days_until: 2 })],
+  };
+}
+
+/**
+ * A fresh page with the contact table built. The network call is replaced:
+ * each request is recorded in `sent` and waits until the test calls
+ * serverSays.ok() or serverSays.fail(message).
+ */
+function tablePage() {
+  const loaded = loadPage();
+  const { page, document } = loaded;
+  const sent = [];
+  const waiting = [];
+  page.postToServer = (body) => {
+    sent.push(plain(body));
+    return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+  };
+  loaded.refreshes = 0;
+  page.refreshInBackground = () => {
+    loaded.refreshes++;
+  };
+  document.getElementById("search-input").value = "";
+  document.getElementById("practitioner-filter").value = "";
+  page.renderContactTable(page.contactTableRows(demoRows()));
+
+  const tbody = document.getElementById("overdue-rows");
+  return Object.assign(loaded, {
+    sent,
+    tbody,
+    rows: () => tbody.children,
+    toast: document.getElementById("toast"),
+    openPrompts: () => tbody.querySelectorAll(".call-prompt"),
+    serverSays: {
+      // Lets app.js finish what it does after the answer (the code after
+      // "await") before the test checks the page.
+      ok: () => settle(waiting.shift().resolve({ ok: true })),
+      fail: (message) => settle(waiting.shift().reject(new Error(message))),
+    },
+  });
+}
+
+function settle() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/** The question's buttons, by their visible label. */
+function answerButton(prompt, label) {
+  return prompt.querySelectorAll("button").find((b) => b.textContent === label);
+}
+
+test("page 6. each row has one neutral Log call button and nothing else to press", () => {
+  const t = tablePage();
+  assert.equal(t.rows().length, 3);
+  t.rows().forEach((tr) => {
+    const buttons = tr.querySelectorAll("button");
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].textContent, "Log call");
+    assert.ok(buttons[0].classList.contains("log-call-button"));
+    assert.ok(!buttons[0].classList.contains("action-called"), "no green Called style");
+  });
+  assert.equal(
+    t.rows()[0].querySelector("button").getAttribute("aria-label"),
+    "Log call for DEMO Ayanda Mthembu"
+  );
+});
+
+test("page 7. Log call opens the question inside the row, with Reached focused", () => {
+  const t = tablePage();
+  const tr = t.rows()[0];
+  click(tr.querySelector(".log-call-button"));
+
+  const prompt = tr.querySelector(".call-prompt");
+  assert.ok(prompt, "the question opened in this row");
+  assert.equal(tr.querySelector(".log-call-button"), null, "the Log call button made way for it");
+  assert.equal(prompt.getAttribute("role"), "group");
+  assert.equal(prompt.getAttribute("aria-label"), "Log call for DEMO Ayanda Mthembu");
+  assert.equal(prompt.querySelector(".call-question").textContent, "Did you reach them?");
+
+  // Four buttons, in the order Tab moves through them, each naming the patient.
+  const buttons = prompt.querySelectorAll("button");
+  assert.deepEqual(
+    buttons.map((b) => b.textContent),
+    ["Reached", "Partly", "No answer", "Cancel"]
+  );
+  assert.deepEqual(
+    buttons.map((b) => b.getAttribute("aria-label")),
+    [
+      "Reached, DEMO Ayanda Mthembu",
+      "Partly, DEMO Ayanda Mthembu",
+      "No answer, DEMO Ayanda Mthembu",
+      "Cancel, DEMO Ayanda Mthembu",
+    ]
+  );
+  assert.equal(t.document.activeElement, buttons[0], "Reached has keyboard focus");
+});
+
+test("page 8. keyboard: Enter on Log call, then Enter again, saves Reached", () => {
+  const t = tablePage();
+  t.rows()[1].querySelector(".log-call-button").focus();
+  pressKey(t.document, "Enter");
+  pressKey(t.document, "Enter");
+
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.sent[0].action, "addFollowup");
+  const followup = t.sent[0].followup;
+  assert.equal(followup.patient_id, "id-DEMO Themba Nkosi");
+  assert.equal(followup.followup_type, "week_2");
+  assert.equal(followup.scheduled_date, "2026-12-20");
+  assert.equal(followup.contact_successful, "yes");
+  assert.equal(followup.contact_method, "phone");
+  assert.match(followup.contact_attempted_date, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test("page 9. Reached, Partly and No answer save yes, partial and no", () => {
+  [
+    ["Reached", "yes"],
+    ["Partly", "partial"],
+    ["No answer", "no"],
+  ].forEach(([label, saved]) => {
+    const t = tablePage();
+    const tr = t.rows()[0];
+    click(tr.querySelector(".log-call-button"));
+    click(answerButton(tr.querySelector(".call-prompt"), label));
+    assert.equal(t.sent.length, 1, label);
+    assert.equal(t.sent[0].followup.contact_successful, saved, label);
+  });
+});
+
+test("page 10. holding Enter down does not save Reached by itself", () => {
+  const t = tablePage();
+  t.rows()[0].querySelector(".log-call-button").focus();
+  pressKey(t.document, "Enter"); // opens the question, focus moves to Reached
+  pressKey(t.document, "Enter", { repeat: true }); // the key is still held down
+  assert.equal(t.sent.length, 0);
+  assert.equal(t.openPrompts().length, 1);
+});
+
+test("page 11. while saving: buttons disabled, spinner on the pressed one, nothing closes it", () => {
+  const t = tablePage();
+  const tr = t.rows()[0];
+  click(tr.querySelector(".log-call-button"));
+  const prompt = tr.querySelector(".call-prompt");
+  const partly = answerButton(prompt, "Partly");
+  click(partly);
+
+  prompt.querySelectorAll("button").forEach((b) => assert.ok(b.disabled, b.textContent));
+  assert.ok(partly.classList.contains("is-busy"));
+  assert.equal(partly.getAttribute("aria-busy"), "true");
+  assert.ok(!answerButton(prompt, "Reached").classList.contains("is-busy"));
+
+  // Escape, a click outside, Cancel and another row's Log call all wait.
+  pressKey(t.document, "Escape");
+  click(t.document.getElementById("search-input"));
+  click(answerButton(prompt, "Cancel"));
+  click(t.rows()[1].querySelector(".log-call-button"));
+  assert.deepEqual(t.openPrompts(), [prompt]);
+  assert.equal(t.sent.length, 1, "still only one request");
+});
+
+test("page 12. Reached saved: success toast, the row fades out, focus moves to the next row", async () => {
+  const t = tablePage();
+  const [first, second] = t.rows();
+  click(first.querySelector(".log-call-button"));
+  click(answerButton(first.querySelector(".call-prompt"), "Reached"));
+  await t.serverSays.ok();
+
+  assert.equal(t.toast.textContent, "Saved: DEMO Ayanda Mthembu was reached.");
+  assert.ok(t.toast.classList.contains("toast-success"));
+  assert.ok(first.classList.contains("row-leaving"));
+  assert.equal(t.refreshes, 1, "fresh numbers were asked for");
+  assert.equal(vm.runInContext("callPrompt", t.page), null);
+
+  t.timers.flush(); // the fade-out finishes
+  assert.equal(t.rows().length, 2);
+  assert.ok(!t.tbody.contains(first));
+  assert.equal(t.document.activeElement, second.querySelector(".log-call-button"));
+});
+
+test("page 13. Partly or No answer saved: the row stays with a fresh, focused Log call button", async () => {
+  for (const [label, words] of [
+    ["Partly", "Saved: DEMO Grace Adams was partly reached."],
+    ["No answer", "Saved: no answer from DEMO Grace Adams."],
+  ]) {
+    const t = tablePage();
+    const tr = t.rows()[2];
+    click(tr.querySelector(".log-call-button"));
+    click(answerButton(tr.querySelector(".call-prompt"), label));
+    await t.serverSays.ok();
+
+    assert.equal(t.rows().length, 3, label);
+    assert.ok(!tr.classList.contains("row-leaving"), label);
+    assert.equal(tr.querySelector(".call-prompt"), null, label + ": question closed");
+    const fresh = tr.querySelector(".log-call-button");
+    assert.ok(fresh, label + ": Log call is back");
+    assert.equal(t.document.activeElement, fresh, label);
+    assert.ok(t.toast.textContent.startsWith(words), t.toast.textContent);
+    assert.ok(t.toast.textContent.endsWith("They stay on the list until they are reached."));
+    assert.equal(t.refreshes, 1, label);
+  }
+});
+
+test("page 14. a failed save shows an error and keeps the question open to try again", async () => {
+  const t = tablePage();
+  const tr = t.rows()[0];
+  click(tr.querySelector(".log-call-button"));
+  const prompt = tr.querySelector(".call-prompt");
+  const noAnswer = answerButton(prompt, "No answer");
+  click(noAnswer);
+  await t.serverSays.fail("Could not reach the server.");
+
+  assert.equal(t.toast.textContent, "Not saved: Could not reach the server.");
+  assert.ok(t.toast.classList.contains("toast-error"));
+  assert.equal(tr.querySelector(".call-prompt"), prompt, "still open");
+  prompt.querySelectorAll("button").forEach((b) => assert.ok(!b.disabled, b.textContent));
+  assert.ok(!noAnswer.classList.contains("is-busy"));
+  assert.equal(noAnswer.getAttribute("aria-busy"), null);
+  assert.equal(t.document.activeElement, noAnswer, "focus is back on the pressed answer");
+  assert.equal(t.refreshes, 0);
+
+  // Trying again works.
+  click(noAnswer);
+  await t.serverSays.ok();
+  assert.equal(t.sent.length, 2);
+  assert.equal(tr.querySelector(".call-prompt"), null);
+});
+
+test("page 15. Cancel and Escape close the question, save nothing and return focus", () => {
+  for (const close of ["Cancel", "Escape"]) {
+    const t = tablePage();
+    const tr = t.rows()[0];
+    click(tr.querySelector(".log-call-button"));
+    if (close === "Cancel") click(answerButton(tr.querySelector(".call-prompt"), "Cancel"));
+    else pressKey(t.document, "Escape");
+
+    assert.equal(t.sent.length, 0, close);
+    assert.equal(t.openPrompts().length, 0, close);
+    assert.equal(t.document.activeElement, tr.querySelector(".log-call-button"), close);
+  }
+});
+
+test("page 16. a click outside closes the question; a click inside or the opening click does not", () => {
+  const t = tablePage();
+  const tr = t.rows()[0];
+  click(tr.querySelector(".log-call-button")); // this click also reaches the page
+  const prompt = tr.querySelector(".call-prompt");
+  assert.equal(t.openPrompts().length, 1, "the opening click did not close it");
+
+  click(prompt.querySelector(".call-question"));
+  assert.equal(t.openPrompts().length, 1, "a click inside keeps it open");
+
+  const search = t.document.getElementById("search-input");
+  search.focus();
+  click(search);
+  assert.equal(t.openPrompts().length, 0);
+  assert.ok(tr.querySelector(".log-call-button"));
+  assert.equal(t.document.activeElement, search, "focus stays where the person clicked");
+  assert.equal(t.sent.length, 0);
+});
+
+test("page 17. only one question is open at a time", () => {
+  const t = tablePage();
+  const [first, second] = t.rows();
+  click(first.querySelector(".log-call-button"));
+  click(second.querySelector(".log-call-button"));
+  assert.equal(t.openPrompts().length, 1);
+  assert.ok(second.querySelector(".call-prompt"));
+  assert.ok(first.querySelector(".log-call-button"), "the first row has its button back");
+});
+
+test("page 18. fresh numbers arriving keep an open question, and drop one whose row is gone", () => {
+  const t = tablePage();
+  click(t.rows()[1].querySelector(".log-call-button"));
+  const prompt = t.openPrompts()[0];
+  const reached = t.document.activeElement;
+
+  // The table is rebuilt with the same rows: the same question moves across.
+  t.page.renderContactTable(t.page.contactTableRows(demoRows()));
+  assert.ok(t.rows()[1].contains(prompt));
+  assert.equal(t.document.activeElement, reached);
+  assert.equal(t.rows()[1].querySelector(".log-call-button"), null);
+
+  // Rebuilt without that row (someone else logged the call): the question goes.
+  const withoutThemba = Object.assign(demoRows(), { recently_due_patients: [] });
+  t.page.renderContactTable(t.page.contactTableRows(withoutThemba));
+  assert.equal(t.openPrompts().length, 0);
+  assert.equal(vm.runInContext("callPrompt", t.page), null);
+});
+
+test("page 19. the old green and amber button styles are gone and buttons are thumb-sized", () => {
+  const css = fs.readFileSync(path.join(__dirname, "..", "..", "style.css"), "utf8");
+  assert.doesNotMatch(css, /\.action-called|\.action-attempted|\.attempt-prompt/);
+  const actionButton = /\.action-button\s*\{([^}]*)\}/.exec(css)[1];
+  assert.match(actionButton, /min-height:\s*2\.75rem/); // 44px
+  assert.doesNotMatch(actionButton, /green/);
 });

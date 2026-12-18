@@ -63,9 +63,9 @@ Built so far:
   are written to the Audit Log. Covered by 20 offline tests.
 - An interactive dashboard: search the table by name, phone or practitioner,
   filter it by practitioner, click a tile to see the patients behind its
-  number, and log a call from any table row with **Called ✓** or
-  **Attempted** (then Yes, No or Partial). Short messages at the bottom of
-  the screen confirm each save.
+  number, and log a call from any table row with its **Log call** button,
+  which asks "Did you reach them?" (Reached, Partly or No answer). Short
+  messages at the bottom of the screen confirm each save.
 - An `addFollowup` endpoint, live once the web app is redeployed: it adds a
   follow-up row inside the Followups Table, checks every value against the
   Sheet's dropdown choices, and writes a matching Audit Log entry. The
