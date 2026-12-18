@@ -82,10 +82,12 @@ Built so far:
 - Daily scheduling trigger live: follow-ups auto-generate from
   fitting_date for every active patient. Each morning a job adds the week
   2, week 6, month 3, month 6 and year 1 follow-ups a patient does not
-  have yet, and writes one summary row to the Audit Log.
+  have yet, and writes one summary row to the Audit Log. A follow-up more
+  than 30 days past its date is left out, so old patients don't flood the
+  list.
 - Critical tier replaces the old label for the same rows everywhere: more than
   21 days late with no successful contact, shown with a small **i** that
-  explains why it matters. 140 offline tests in all.
+  explains why it matters. 143 offline tests in all.
 
 Coming next:
 

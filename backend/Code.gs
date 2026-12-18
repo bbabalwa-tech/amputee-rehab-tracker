@@ -198,6 +198,11 @@ const SCHEDULE = {
   // How long a run waits for another run (the trigger, or someone pressing
   // Run in the editor at the same moment) to finish before giving up.
   LOCK_WAIT_MS: 30000,
+  // A standard follow-up whose date is MORE than this many days before today
+  // is left out, on every run: for a patient fitted long ago (or whose
+  // fitting_date was typed in late), calls that are months past are not
+  // worth putting on the list. One exactly 30 days ago is still added.
+  LEAVE_OUT_PAST_DUE_AFTER_DAYS: 30,
 };
 
 // Text shapes that are written to the Sheet as real dates (see toCellValue_).
@@ -1046,6 +1051,10 @@ function sortRows_(rows, field, ascending) {
 // and that followup_type, whatever the row's date or result. So running it a
 // second time adds nothing, rows typed in by hand are respected, and a
 // patient whose week_2 was logged as a call already has their week_2.
+//
+// A missing follow-up whose date is more than 30 days before today
+// (SCHEDULE.LEAVE_OUT_PAST_DUE_AFTER_DAYS) is left out and never added, on
+// the first run and every run after. The Audit Log line counts them.
 
 /**
  * Adds the missing standard follow-ups for every active patient, then writes
@@ -1055,13 +1064,14 @@ function sortRows_(rows, field, ascending) {
  * Runs from the daily trigger, or by pressing Run in the editor (do that once
  * after installing, to add the follow-ups for patients who are already on the
  * Patients tab). Patients are skipped when their status is not "active", or
- * their fitting_date is blank or not a date.
+ * their fitting_date is blank or not a date. A follow-up more than 30 days
+ * past its date is left out.
  *
  * A failure (a missing tab, the Sheets service off) is thrown, not returned:
  * when the daily trigger fails, Google then emails the script's owner.
  *
  * @return {Object} { ok: true, created, patients_scheduled, patients_skipped,
- *   skipped_reasons, details }, or { ok: false, error } when another run was
+ *   skipped_reasons, left_out_past_due, details }, or { ok: false, error } when another run was
  *   still busy and this one gave up without writing anything.
  */
 function scheduleFollowups() {
@@ -1080,7 +1090,9 @@ function scheduleFollowups() {
     const plan = planStandardFollowups_(
       getRowsAsObjects_(getTab_(spreadsheet, CONFIG.PATIENTS_TAB)),
       getRowsAsObjects_(followupsSheet),
-      spreadsheet.getSpreadsheetTimeZone()
+      spreadsheet.getSpreadsheetTimeZone(),
+      // Today's date in Johannesburg, as for the dashboard.
+      toDayNumber_(new Date(), Session.getScriptTimeZone())
     );
 
     const records = plan.rows.map(function (row) {
@@ -1113,6 +1125,7 @@ function scheduleFollowups() {
       patients_scheduled: plan.patients_scheduled,
       patients_skipped: plan.patients_skipped,
       skipped_reasons: plan.skipped_reasons,
+      left_out_past_due: plan.left_out_past_due,
       details: details,
     };
     if (formatNote) result.format_note = formatNote;
@@ -1131,11 +1144,16 @@ function scheduleFollowups() {
  *   rows: [{ patient_id, followup_type, scheduled_date: "YYYY-MM-DD" }],
  *   patients_scheduled: how many patients got at least one new row,
  *   patients_skipped: how many patients were left out,
- *   skipped_reasons: { "inactive": 2, "missing fitting_date": 1, ... } }
- *   An active patient who already has all five is neither scheduled nor
- *   skipped.
+ *   skipped_reasons: { "inactive": 2, "missing fitting_date": 1, ... },
+ *   left_out_past_due: how many missing follow-ups were left out because
+ *     their date is more than 30 days before today }
+ *   An active patient who already has all five, or whose missing ones are
+ *   all left out, is neither scheduled nor skipped.
+ *
+ * @param {number} today today's day number (see toDayNumber_)
  */
-function planStandardFollowups_(patients, followups, timeZone) {
+function planStandardFollowups_(patients, followups, timeZone, today) {
+  const oldestDayToAdd = today - SCHEDULE.LEAVE_OUT_PAST_DUE_AFTER_DAYS;
   // Every patient_id + followup_type pair already on the Followups tab.
   const existing = {};
   followups.forEach(function (f) {
@@ -1146,6 +1164,7 @@ function planStandardFollowups_(patients, followups, timeZone) {
   const skippedReasons = {};
   let patientsScheduled = 0;
   let patientsSkipped = 0;
+  let leftOutPastDue = 0;
   patients.forEach(function (patient) {
     const patientId = cleanText_(patient.patient_id);
     const skipReason = scheduleSkipReason_(patient, patientId, timeZone);
@@ -1161,10 +1180,15 @@ function planStandardFollowups_(patients, followups, timeZone) {
       const key = followupKey_(patientId, standard.type);
       if (existing[key]) return;
       existing[key] = true; // a patient listed twice still gets one of each
+      const scheduledDay = fitted + standard.days_after_fitting;
+      if (scheduledDay < oldestDayToAdd) {
+        leftOutPastDue++;
+        return;
+      }
       rows.push({
         patient_id: patientId,
         followup_type: standard.type,
-        scheduled_date: dayNumberToText_(fitted + standard.days_after_fitting),
+        scheduled_date: dayNumberToText_(scheduledDay),
       });
       added++;
     });
@@ -1176,6 +1200,7 @@ function planStandardFollowups_(patients, followups, timeZone) {
     patients_scheduled: patientsScheduled,
     patients_skipped: patientsSkipped,
     skipped_reasons: skippedReasons,
+    left_out_past_due: leftOutPastDue,
   };
 }
 
@@ -1215,7 +1240,9 @@ function followupKey_(patientId, followupType) {
 /**
  * The Audit Log line for one run, for example
  * "scheduleFollowups (Demo Clinic): scheduled 12 new follow-ups for 4
- * patients, skipped 2 patients (1 deceased, 1 missing fitting_date)".
+ * patients, skipped 2 patients (1 deceased, 1 missing fitting_date), left out
+ * 3 follow-ups more than 30 days past due". The last part only appears when
+ * something was left out.
  */
 function describeScheduleRun_(plan, created) {
   const reasons = Object.keys(plan.skipped_reasons)
@@ -1233,7 +1260,14 @@ function describeScheduleRun_(plan, created) {
     " patients, skipped " +
     plan.patients_skipped +
     " patients" +
-    (reasons.length > 0 ? " (" + reasons.join(", ") + ")" : "")
+    (reasons.length > 0 ? " (" + reasons.join(", ") + ")" : "") +
+    (plan.left_out_past_due > 0
+      ? ", left out " +
+        plan.left_out_past_due +
+        " follow-ups more than " +
+        SCHEDULE.LEAVE_OUT_PAST_DUE_AFTER_DAYS +
+        " days past due"
+      : "")
   );
 }
 

@@ -760,18 +760,22 @@ are updated.
 
 ### Installing the daily scheduling trigger
 
-1. In the Apps Script editor, choose `scheduleFollowups` in the function
-   menu and click **Run**. This first run catches up the backlog for the
-   patients already on the Patients tab. The log ends with a line like
-   `scheduleFollowups (Demo Clinic): scheduled 30 new follow-ups for 11
-patients, skipped 1 patients (1 no status)`. (The skipped one is
-   **TEST Web Patient**, which has no status and no `fitting_date`.)
-2. Run `scheduleFollowups` once more. It now says `scheduled 0 new
-follow-ups for 0 patients`. That proves it never adds a follow-up twice.
-3. Choose `installDailyScheduleTrigger` and click **Run**. The log says
+1. First, on the **Patients** tab of the Sheet, set `status` to `inactive`
+   for the three TEST rows (two **TEST Fake Patient** rows and **TEST Web
+   Patient**), so they get no follow-ups.
+2. In the Apps Script editor, choose `scheduleFollowups` in the function
+   menu and click **Run**. This first run catches up the patients already on
+   the Patients tab. The log ends with a line like `scheduleFollowups (Demo
+Clinic): scheduled 17 new follow-ups for 8 patients, skipped 3 patients (3
+inactive), left out 3 follow-ups more than 30 days past due`. The numbers
+   come from the Sheet as it was on 18 Dec, so yours may differ a little.
+3. Run `scheduleFollowups` once more. It now says `scheduled 0 new
+follow-ups for 0 patients`, and still counts the same left-out follow-ups.
+   That proves it never adds a follow-up twice.
+4. Choose `installDailyScheduleTrigger` and click **Run**. The log says
    `Installed: scheduleFollowups runs every day between 6:00 and 7:00
 (Africa/Johannesburg).`
-4. Click the clock icon (**Triggers**) in the left sidebar. There is one
+5. Click the clock icon (**Triggers**) in the left sidebar. There is one
    trigger: function `scheduleFollowups`, event **Time-based**, **Day
    timer**, **6am to 7am**.
 
@@ -790,6 +794,10 @@ Good to know:
 - A patient is scheduled from their `fitting_date`. Changing the
   `fitting_date` later does not move follow-ups that already exist; fix
   those rows by hand.
+- A follow-up whose date is more than 30 days before today is never added,
+  on any run. So a patient added with a `fitting_date` of two months ago
+  gets week 6 onwards, not week 2. To add one by hand anyway, use **Add
+  follow-up** on their record page.
 
 ### Checking it
 
@@ -802,8 +810,8 @@ Good to know:
    oldest ones.
 3. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a private
    window, press **Ctrl+Shift+R**, and sign in. The **More than 7 days
-   late** tile says "N critical" (on 18 Dec, after the catch-up run: 9 late,
-   7 critical). The old label is gone from the page.
+   late** tile says "N critical" (on 18 Dec, after the catch-up run with the
+   TEST rows inactive: 10 active, 4 late, 2 critical). The old label is gone from the page.
 4. Point at the **i** in the tile's top right corner: the explanation
    appears. Move the mouse onto the explanation: it stays. Press **Tab**
    until the **i** is outlined: it appears; press **Escape**: it goes.

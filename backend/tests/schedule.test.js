@@ -112,20 +112,21 @@ function scheduleFor(code, patientId) {
     .map((f) => [f.followup_type, f.scheduled_date]);
 }
 
-test("schedule 1. happy path: a patient fitted 60 days ago gets all five follow-ups", () => {
-  const code = setup([patient("p1", "active", "2026-10-19")]);
+test("schedule 1. happy path: a patient fitted 30 days ago gets all five follow-ups", () => {
+  const code = setup([patient("p1", "active", "2026-11-18")]);
   const result = code.scheduleFollowups();
 
   assert.equal(result.ok, true);
   assert.equal(result.created, 5);
   assert.equal(result.patients_scheduled, 1);
   assert.deepEqual(scheduleFor(code, "p1"), [
-    ["week_2", "2026-11-02"],
-    ["week_6", "2026-11-30"],
-    ["month_3", "2027-01-17"],
-    ["month_6", "2027-04-17"],
-    ["year_1", "2027-10-19"],
+    ["week_2", "2026-12-02"], // 16 days ago: still added
+    ["week_6", "2026-12-30"],
+    ["month_3", "2027-02-16"],
+    ["month_6", "2027-05-17"],
+    ["year_1", "2027-11-18"],
   ]);
+  assert.equal(result.left_out_past_due, 0);
 
   // All five go into the Followups Table in one request.
   const updates = code.sheetsApiCalls.filter((c) => c.method === "batchUpdate");
@@ -148,7 +149,7 @@ test("schedule 1. happy path: a patient fitted 60 days ago gets all five follow-
 
 test("schedule 2. idempotent: a second run straight after adds nothing", () => {
   const code = setup([
-    patient("p1", "active", "2026-10-19"),
+    patient("p1", "active", "2026-11-18"),
     patient("p2", "active", "2026-12-01"),
   ]);
   assert.equal(code.scheduleFollowups().created, 10);
@@ -228,11 +229,16 @@ test("schedule 6. a patient who has week_2 and week_6 gets only the other three"
 });
 
 test("schedule 7. dates: fitted 2026-01-15 gives week_2 2026-01-29 and month_3 2026-04-15", () => {
-  const code = setup([
-    patient("p1", "active", "2026-01-15"),
-    // Text written as YYYY-MM-DD works too, and a leap year is counted right.
-    ["p2", "DEMO p2", "active", "2027-12-31"],
-  ]);
+  const code = setup(
+    [
+      patient("p1", "active", "2026-01-15"),
+      // Text written as YYYY-MM-DD works too, and a leap year is counted right.
+      ["p2", "DEMO p2", "active", "2027-12-31"],
+    ],
+    [],
+    // Run on the fitting day itself, so no follow-up is past due yet.
+    { now: new Date("2026-01-15T06:15:00+02:00") }
+  );
   code.scheduleFollowups();
   const p1 = Object.fromEntries(scheduleFor(code, "p1"));
   assert.equal(p1.week_2, "2026-01-29");
@@ -248,7 +254,7 @@ test("schedule 7. dates: fitted 2026-01-15 gives week_2 2026-01-29 and month_3 2
 test("schedule 8. one schedule_run row in the Audit Log, with the right counts", () => {
   const code = setup(
     [
-      patient("p1", "active", "2026-10-19"), // gets 5
+      patient("p1", "active", "2026-11-18"), // gets 5
       patient("p2", "active", "2026-11-01"), // has week_2 already: gets 4
       patient("p3", "inactive", "2026-10-19"),
       patient("p4", "deceased", "2026-10-19"),
@@ -303,10 +309,10 @@ test("schedule 11. the lock is let go after a run, even one that fails", () => {
 });
 
 test("schedule 12. a tab that is not a Table gets the rows with appendRow", () => {
-  const code = setup([patient("p1", "active", "2026-10-19")], [], { tables: {} });
+  const code = setup([patient("p1", "active", "2026-11-18")], [], { tables: {} });
   assert.equal(code.scheduleFollowups().created, 5);
   assert.equal(code.sheetsApiCalls.filter((c) => c.method === "batchUpdate").length, 0);
-  assert.equal(scheduleFor(code, "p1")[0][1], "2026-11-02");
+  assert.equal(scheduleFor(code, "p1")[0][1], "2026-12-02");
 });
 
 test("schedule 13. installing the trigger replaces an old one and leaves other triggers", () => {
@@ -361,4 +367,51 @@ test("schedule 15. every standard follow-up type is one the Followups dropdown a
   );
   assert.deepEqual(types, ["week_2", "week_6", "month_3", "month_6", "year_1"]);
   types.forEach((type) => assert.ok(allowed.includes(type), type));
+});
+
+test("schedule 16. a follow-up more than 30 days past due is left out", () => {
+  // Today is 2026-12-18, so the oldest date still added is 2026-11-18.
+  const code = setup([
+    patient("p1", "active", "2026-11-04"), // week_2 2026-11-18: exactly 30 days ago, added
+    patient("p2", "active", "2026-11-03"), // week_2 2026-11-17: 31 days ago, left out
+    patient("p3", "active", "2026-10-19"), // fitted 60 days ago: week_2 left out, week_6 added
+  ]);
+  const result = code.scheduleFollowups();
+  assert.equal(scheduleFor(code, "p1")[0][0], "week_2");
+  assert.deepEqual(
+    scheduleFor(code, "p2").map((pair) => pair[0]),
+    ["week_6", "month_3", "month_6", "year_1"]
+  );
+  assert.deepEqual(scheduleFor(code, "p3")[0], ["week_6", "2026-11-30"]);
+  assert.equal(result.created, 13);
+  assert.equal(result.left_out_past_due, 2);
+  assert.equal(result.patients_scheduled, 3);
+});
+
+test("schedule 17. a patient whose missing follow-ups are all long past gets none", () => {
+  const code = setup([
+    patient("p1", "active", "2025-06-01"), // year_1 was 2026-06-01: all five left out
+    patient("p2", "active", "2026-12-01"),
+  ]);
+  const result = code.scheduleFollowups();
+  assert.equal(scheduleFor(code, "p1").length, 0);
+  assert.equal(result.created, 5);
+  assert.equal(result.patients_scheduled, 1); // p1 is neither scheduled nor skipped
+  assert.equal(result.patients_skipped, 0);
+  assert.equal(result.left_out_past_due, 5);
+  assert.equal(
+    code.tabs["Audit Log"].rows[1][5],
+    "'scheduleFollowups (Demo Clinic): scheduled 5 new follow-ups for 1 patients, " +
+      "skipped 0 patients, left out 5 follow-ups more than 30 days past due"
+  );
+});
+
+test("schedule 18. the 30-day rule applies on every run, not only the first", () => {
+  const code = setup([patient("p1", "active", "2026-10-19")]);
+  assert.equal(code.scheduleFollowups().created, 4);
+  // A later run still leaves week_2 out, and says so again.
+  const second = code.scheduleFollowups();
+  assert.equal(second.created, 0);
+  assert.equal(second.left_out_past_due, 1);
+  assert.equal(scheduleFor(code, "p1").length, 4);
 });
