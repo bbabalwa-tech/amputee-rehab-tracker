@@ -37,7 +37,7 @@ const TENANT_NAME = "Demo Clinic";
 // not a secret. It must be the same value as CONFIG.GOOGLE_CLIENT_ID in
 // backend/Code.gs. While it is empty, the page explains that sign-in is not
 // set up and shows no button.
-const GOOGLE_CLIENT_ID = "";
+const GOOGLE_CLIENT_ID = "237809060652-4spqkft3rmqr1raftalebbo6ktlpeap8.apps.googleusercontent.com";
 
 // Google's sign-in library ("Google Identity Services").
 const GOOGLE_SIGN_IN_LIBRARY = "https://accounts.google.com/gsi/client";

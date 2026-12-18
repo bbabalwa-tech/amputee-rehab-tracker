@@ -129,6 +129,9 @@ backend. That is expected and writes nothing to the Sheet.
     `backend/Code.gs` (both files need the same value). Google can take from
     5 minutes to a few hours before a new origin works.
 
+The Demo Clinic client ID, created on 18 December 2026, is
+`237809060652-4spqkft3rmqr1raftalebbo6ktlpeap8.apps.googleusercontent.com`.
+
 ### Part B: merge the pull request
 
 1. Review the pull request on GitHub and wait for the **tests** and **lint**
@@ -145,8 +148,9 @@ backend. That is expected and writes nothing to the Sheet.
    **Ctrl+V** and **Ctrl+S**.
 3. Do the same for `backend/appsscript.json` into the editor's
    `appsscript.json` (it gained one permission line). Save.
-4. Near the top of the editor's `Code.gs`, check `GOOGLE_CLIENT_ID` is your
-   Client ID and not `""`. If it is empty, stop: the client ID was not merged.
+4. Near the top of the editor's `Code.gs`, check `GOOGLE_CLIENT_ID` starts
+   with `237809060652-` and is not `""`. If it is empty, stop: you pasted an
+   old copy of `Code.gs`.
 5. In the function menu, choose `setupStaffTab` and click **Run**.
 6. Google asks for permission again, because of the new "Connect to an
    external service" permission. Click **Review permissions**, choose
@@ -264,7 +268,7 @@ with made-up rows. No Google account or internet is needed. They need Node.js
 npm test
 ```
 
-3. The last lines should say `# pass 31` and `# fail 0`.
+3. The last lines should say `# pass 32` and `# fail 0`.
 
 ## Security
 

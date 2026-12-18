@@ -43,7 +43,7 @@ const CONFIG = {
   // backend/DEPLOYMENT.md). It is not a secret: the dashboard page shows it to
   // every visitor. It must be the same value as GOOGLE_CLIENT_ID in app.js.
   // While it is empty, every web request is refused.
-  GOOGLE_CLIENT_ID: "",
+  GOOGLE_CLIENT_ID: "237809060652-4spqkft3rmqr1raftalebbo6ktlpeap8.apps.googleusercontent.com",
 
   // The Google account that owns this project and the Sheet. It is always
   // allowed in, even if the Staff tab is missing, empty or edited by mistake,

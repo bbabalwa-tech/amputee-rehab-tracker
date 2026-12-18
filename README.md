@@ -56,7 +56,7 @@ Built so far:
   formatting check on every push and every pull request.
 - Access control: Google sign-in on the dashboard, and an allow list of staff
   in the Staff tab. Anyone not on the list is refused, and refused sign-ins
-  are written to the Audit Log. Covered by 19 offline tests.
+  are written to the Audit Log. Covered by 20 offline tests.
 
 Coming next:
 
