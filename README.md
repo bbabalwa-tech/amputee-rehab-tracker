@@ -48,10 +48,11 @@ Built so far:
   command line. A request with a missing phone number is rejected and writes
   nothing.
 - A backend function that works out the dashboard numbers, also served by the
-  web app, with 12 offline tests.
-- The dashboard page: four tiles (active patients, due in the next 7 days,
-  more than 7 days late, 30-day contact success rate) and a table of patients
-  needing contact, most overdue first.
+  web app, with 15 offline tests.
+- The dashboard page: five tiles (active patients, due in the next 7 days,
+  recently due (1 to 7 days late), more than 7 days late, 30-day contact
+  success rate) and a table of patients needing contact, most overdue first.
+  The table lists only follow-ups more than 7 days late.
 - Continuous integration (CI): GitHub runs the tests, the linter and the
   formatting check on every push and every pull request.
 - Access control: Google sign-in on the dashboard, and an allow list of staff
@@ -77,7 +78,7 @@ The full V1 plan is in the
   step-by-step deployment guide.
 - `/.github/workflows/test.yml` is the CI workflow.
 - `package.json` pins the developer tools (ESLint and Prettier) and lists the
-  commands below.
+  commands below. `eslint.config.js` holds the ESLint settings.
 
 ## Getting started
 
@@ -119,10 +120,11 @@ everything:
 npx prettier --write .
 ```
 
-Linting is handled by [ESLint](https://eslint.org/), set up in
-`.eslintrc.json`. It uses ESLint's recommended rules and knows about the
-Apps Script services (`SpreadsheetApp`, `Session` and so on) so `Code.gs`
-lints cleanly.
+Linting is handled by [ESLint](https://eslint.org/) 9, set up in
+`eslint.config.js`. It uses ESLint's recommended rules and tells ESLint where
+each file runs: `Code.gs` gets only the Apps Script services
+(`SpreadsheetApp`, `Session` and so on), `app.js` gets the browser, and the
+tests get Node.js. `npm run lint` fails on any warning as well as any error.
 
 ## Security and POPIA notice
 

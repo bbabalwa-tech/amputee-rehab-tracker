@@ -84,6 +84,12 @@ and the old one keeps running the old code.
 Saving in the editor is not enough. Until step 5, the web app URL keeps
 running the old version.
 
+If your browser is signed in to more than one Google account, Apps Script
+pages can open in the wrong account (the address shows `/u/1/` or `/u/2/`)
+and fail. Do these steps in a private window instead: press
+**Ctrl+Shift+N** (Edge calls it InPrivate, Chrome calls it Incognito) and
+sign in there as blossworkflows@gmail.com only.
+
 ## Turning on sign-in (Weekend 7 lock-down, closes issue #3)
 
 Do the parts in order. The order is what keeps you from locking yourself
@@ -188,7 +194,7 @@ Staff tab.
    You see **PASS** in green and an answer with `"code": "auth_required"`.
 3. **You can sign in.** Open
    https://bbabalwa-tech.github.io/amputee-rehab-tracker/ and press
-   **Ctrl+F5** so Chrome doesn't use an old copy. Click
+   **Ctrl+Shift+R** so Chrome doesn't use an old copy. Click
    **Sign in with Google**, choose blossworkflows@gmail.com. The tiles and
    table appear, and the header says "Signed in as blossworkflows@gmail.com".
 4. **Someone not on the list is refused.** Click **Sign out**, then sign in
@@ -216,6 +222,67 @@ To undo the deployment while it is being fixed:
 This turns the old version back on, which has no sign-in, so it is a stopgap
 only: the URL is open again until the fix is redeployed. Send what you saw in
 the task thread.
+
+## Adding the Recently due tile (Session 7)
+
+This change adds a `recently_due` number to the backend's answer and a fifth
+tile to the dashboard page. Nothing in the Sheet changes, and
+`appsscript.json` is unchanged, so Google does not ask for new permissions.
+
+Between merging (step 1) and redeploying (step 7), the new tile says
+**No data**, because the page is new but the backend is still the old
+version. The other four tiles keep working.
+
+1. On GitHub, wait for the **tests** and **lint** checks on the pull request
+   to go green, then click **Merge pull request**.
+2. Press **Ctrl+Shift+N** to open a private window (Edge: InPrivate, Chrome:
+   Incognito). This avoids the wrong-account problem described in
+   "Redeploying after a code change".
+3. In that window, open https://script.google.com, sign in as
+   blossworkflows@gmail.com, and open **Amputee Rehab Tracker Backend**.
+4. In another tab of the same window, open `backend/Code.gs` on the `main`
+   branch on GitHub and click **Copy raw file**. In the editor's `Code.gs`,
+   press **Ctrl+A**, **Ctrl+V**, then **Ctrl+S**.
+5. Press **Ctrl+F** in the editor and search for
+   `RECENTLY_DUE_LOOKBACK_DAYS`. It should be found. If not, you pasted an
+   old copy: repeat step 4.
+6. In the function menu, choose `testGetDashboardData` and click **Run**. The
+   **Execution log** shows `"recently_due": 1` (see "Expected numbers"
+   below for other dates).
+7. Click **Deploy**, then **Manage deployments**. Select the
+   `v1 add patient` deployment, click the pencil (**Edit**), choose
+   **New version**, type `v4 recently due tile` as the description, and
+   click **Deploy**. Check the URL shown is the same as in "Web app URL"
+   above.
+8. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/, press
+   **Ctrl+Shift+R**, and sign in. You see five tiles, with **Recently due**
+   between **Due in next 7 days** and **More than 7 days late**.
+9. Make the window narrow and wide to check the layout: one tile per row on
+   a phone, then 2 + 2 + 1, then 3 + 2, and all five in one row from 1024
+   pixels wide. Then open the page on your phone and sign in once.
+
+### Expected numbers for the Demo Clinic data
+
+The numbers move with the date. If nobody has changed the Followups tab,
+the tiles read, left to right:
+
+| Dates (2026) | Active | Due in next 7 days | Recently due | More than 7 days late | Success rate | Table rows |
+| ------------ | ------ | ------------------ | ------------ | --------------------- | ------------ | ---------- |
+| 18 to 21 Dec | 11     | 1                  | 1            | 6 (6 in trouble)      | 100%         | 6          |
+| 22 to 23 Dec | 11     | 0                  | 1            | 7 (6 in trouble)      | 100%         | 7          |
+| 24 to 28 Dec | 11     | 0                  | 1            | 7 (6 in trouble)      | No data      | 7          |
+
+On 18 to 21 Dec the recently due follow-up is DEMO Themba Nkosi's week 2
+call, scheduled 14 Dec. On 22 Dec it becomes more than 7 days late and moves
+into the table, and DEMO Grace Adams's week 6 call (scheduled 21 Dec) becomes
+recently due.
+
+### If something goes wrong
+
+Go back to the previous version: **Deploy**, **Manage deployments**, the
+pencil, choose `v3 sign-in and staff list` under **Version**, click
+**Deploy**. Sign-in stays on in that version. The Recently due tile then
+says **No data** until the fix is redeployed.
 
 ## Adding and removing staff
 
@@ -268,7 +335,7 @@ with made-up rows. No Google account or internet is needed. They need Node.js
 npm test
 ```
 
-3. The last lines should say `# pass 32` and `# fail 0`.
+3. The last lines should say `# pass 35` and `# fail 0`.
 
 ## Security
 

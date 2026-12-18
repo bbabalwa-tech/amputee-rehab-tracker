@@ -209,7 +209,8 @@ h2 {
 }
 
 /* ------------------------------------------------------------------ */
-/* Tiles: one column on a phone, two on a tablet, four on a laptop     */
+/* Tiles: one column on a phone, then 2 + 2 + 1 on a small tablet,     */
+/* 3 + 2 on a large tablet, and all five in one row on a laptop.       */
 /* ------------------------------------------------------------------ */
 .tiles {
   display: grid;
@@ -237,6 +238,11 @@ h2 {
 
 .tile-label {
   margin-top: 0.25rem;
+  color: var(--colour-text-muted);
+}
+
+.tile-sublabel {
+  font-size: 0.875rem;
   color: var(--colour-text-muted);
 }
 
@@ -274,9 +280,16 @@ h2 {
   }
 }
 
+@media (min-width: 48rem) {
+  .tiles {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+/* 64rem is 1024px. Five tiles of about 185px each fit from here up. */
 @media (min-width: 64rem) {
   .tiles {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
   }
 }
 

@@ -5,12 +5,14 @@
   "description": "Patient tracking and follow-up register for amputee rehabilitation in South Africa.",
   "scripts": {
     "test": "node --test backend/tests/*.test.js",
-    "lint": "eslint --ext .js,.gs .",
+    "lint": "eslint --max-warnings 0 .",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
   "devDependencies": {
-    "eslint": "8.57.1",
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "globals": "17.15.0",
     "prettier": "3.10.3"
   }
 }

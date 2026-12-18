@@ -4,7 +4,7 @@
  * Runs in the browser. The person first signs in with Google. The page then
  * sends their Google sign-in token to the Apps Script web app (doPost in
  * backend/Code.gs), which checks the token and the Staff tab and answers with
- * the dashboard numbers. The page fills in the four tiles and the "Patients
+ * the dashboard numbers. The page fills in the five tiles and the "Patients
  * needing contact" table.
  *
  * What is in this file:
@@ -216,7 +216,8 @@ async function fetchDashboardData() {
   let data;
   try {
     data = await response.json();
-  } catch (err) {
+  } catch {
+    // The error itself is not needed, so the catch has no "(err)".
     // Usually means Google sent a web page (for example a sign-in page)
     // instead of JSON, which happens if the web app's access setting changed.
     throw new Error(
@@ -238,10 +239,11 @@ async function fetchDashboardData() {
   return data;
 }
 
-/** Fills in the four tiles and the overdue table from the server's data. */
+/** Fills in the five tiles and the overdue table from the server's data. */
 function renderDashboard(data) {
   setText("active-count", data.total_active_patients);
   setText("due-soon-count", data.due_soon);
+  setText("recently-due-count", countOrNoData(data.recently_due));
   setText("overdue-count", data.overdue_count);
   setText("in-trouble-note", data.in_trouble_count + " in trouble");
 
@@ -328,6 +330,15 @@ function makeTierBadge(tier) {
 // ---------------------------------------------------------------------------
 // 5. Formatting helpers
 // ---------------------------------------------------------------------------
+/**
+ * A count from the server, or "No data" when the server sent none. The
+ * Recently due count only exists once the updated backend/Code.gs is
+ * deployed, so until then its tile says "No data" instead of "undefined".
+ */
+function countOrNoData(count) {
+  return typeof count === "number" ? count : "No data";
+}
+
 /** "neutral", "amber" or "red" for the success rate tile. No data is neutral. */
 function successRateTone(rate) {
   if (rate === null || rate >= SUCCESS_RATE_GOOD_FROM) return "neutral";
