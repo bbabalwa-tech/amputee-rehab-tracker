@@ -17,10 +17,11 @@
  *   - press a tile to see the patients behind that number (the detail panel)
  *   - search the table by name, phone or practitioner, and filter it by
  *     practitioner
- *   - log a call from a table row: "Called" (they were reached) or
- *     "Attempted" (then Yes, No or Partial). This saves a follow-up row
- *     through the addFollowup action. It works the same on a row that is
- *     not due yet: a "Yes" closes that follow-up, so it never turns late.
+ *   - log a call from a table row: the row's "Log call" button opens a small
+ *     "Did you reach them?" question inside the row, with Reached, Partly,
+ *     No answer and Cancel. An answer saves a follow-up row through the
+ *     addFollowup action. It works the same on a row that is not due yet:
+ *     "Reached" closes that follow-up, so it never turns late.
  *
  * What is in this file:
  *   Settings              which clinic's web app to read, the clinic name, the sign-in client ID
@@ -30,7 +31,7 @@
  *   renderDashboard()     puts the numbers and rows on the page
  *   search and filter     applyFilters() hides table rows that don't match
  *   detail panel          togglePanel() opens and closes the list under the tiles
- *   quick actions         logCall() saves a follow-up, then refreshes the numbers
+ *   logging a call        openCallPrompt() asks the question, saveCall() saves the answer
  *   toasts                showToast() shows one short message at the bottom
  *   format and helper functions
  *
@@ -82,6 +83,30 @@ const TOAST_MS = 4000;
 // transition time on .row-leaving in style.css.
 const ROW_FADE_MS = 300;
 
+// The answers to "Did you reach them?", in the order they appear (and the
+// order the Tab key moves through them). `result` is the value saved in the
+// Followups tab's contact_successful column, one of the three the Sheet's
+// dropdown allows. `saved` is the toast after a successful save.
+const CALL_ANSWERS = [
+  {
+    label: "Reached",
+    result: "yes",
+    saved: (name) => "Saved: " + name + " was reached.",
+  },
+  {
+    label: "Partly",
+    result: "partial",
+    saved: (name) =>
+      "Saved: " + name + " was partly reached. They stay on the list until they are reached.",
+  },
+  {
+    label: "No answer",
+    result: "no",
+    saved: (name) =>
+      "Saved: no answer from " + name + ". They stay on the list until they are reached.",
+  },
+];
+
 const MONTH_NAMES = [
   "Jan",
   "Feb",
@@ -116,6 +141,17 @@ let dashboardData = null;
 // Which tile's detail panel is open ("due-soon", "recently-due", "overdue",
 // "success-rate"), or null when it is closed.
 let openPanel = null;
+
+// The "Did you reach them?" question that is open, or null. Only one can be
+// open at a time. Its fields:
+//   key          which row it belongs to (the row's data-key)
+//   row          that row's data from the server
+//   tr           that row's <tr> element
+//   element      the question's own box
+//   saving       true while an answer is being sent to the server
+//   openedBy     the click that opened it, so that same click is not also
+//                read as a click outside it (see setUpDashboardControls)
+let callPrompt = null;
 
 let searchTimer = null;
 let toastTimer = null;
@@ -361,20 +397,28 @@ function contactTableRows(data) {
   return overdue.concat(recentlyDue, dueSoon);
 }
 
-/** Rebuilds the table body from contactTableRows(), in the order given. */
+/**
+ * Rebuilds the table body from contactTableRows(), in the order given.
+ *
+ * This runs again after every saved call, when fresh numbers arrive. If a
+ * "Did you reach them?" question is open at that moment, the same question
+ * box is moved into the rebuilt row, so whatever the person was doing (even
+ * a save that is still running) carries on. Keyboard focus is put back too.
+ */
 function renderContactTable(rows) {
   const table = document.getElementById("overdue-table");
   const emptyMessage = document.getElementById("no-overdue-message");
   const toolbar = document.getElementById("overdue-toolbar");
   const tbody = document.getElementById("overdue-rows");
 
-  // If a button in the table has keyboard focus, note which row and button,
-  // so focus can go back there after the rows are rebuilt.
+  // Note where keyboard focus is, so it can go back there after the rebuild:
+  // inside the open question, or on one row's Log call button.
   const focused = document.activeElement;
-  const focusedRow = tbody.contains(focused) ? focused.closest("tr") : null;
-  const refocus = focusedRow
-    ? { key: focusedRow.dataset.key, className: focused.classList[1] }
-    : null;
+  const focusInPrompt = Boolean(callPrompt && callPrompt.element.contains(focused));
+  const focusedKey =
+    !focusInPrompt && tbody.contains(focused) && focused.classList.contains("log-call-button")
+      ? focused.dataset.key
+      : null;
 
   tbody.replaceChildren(); // clear rows from any earlier load
 
@@ -383,12 +427,13 @@ function renderContactTable(rows) {
   toolbar.hidden = empty;
   emptyMessage.hidden = !empty;
 
+  const rowsByKey = new Map();
   rows.forEach((row) => {
     const tr = document.createElement("tr");
     // What the search box looks through, and the practitioner filter's value.
     tr.dataset.search = searchText([row.full_name, row.primary_phone, row.assigned_practitioner]);
     tr.dataset.practitioner = practitionerKey(row.assigned_practitioner);
-    tr.dataset.key = [row.patient_id, row.followup_type, row.scheduled_date].join("|");
+    tr.dataset.key = rowKey(row);
 
     tr.appendChild(makeCell("Name", row.full_name));
     tr.appendChild(makeCell("Phone", makePhoneLink(row.primary_phone)));
@@ -397,15 +442,37 @@ function renderContactTable(rows) {
     tr.appendChild(makeCell("When", describeWhen(row.days_late)));
     tr.appendChild(makeCell("Status", makeStatusBadge(row.status)));
     tr.appendChild(makeCell("Assigned practitioner", row.assigned_practitioner || "Not assigned"));
-    tr.appendChild(makeCell("Log a call", makeQuickActions(row, tr), "actions"));
+    tr.appendChild(makeCell("Log a call", makeLogCallButton(row, tr), "actions"));
     tbody.appendChild(tr);
+    rowsByKey.set(tr.dataset.key, tr);
   });
 
-  if (refocus) {
-    const row = Array.from(tbody.children).find((tr) => tr.dataset.key === refocus.key);
-    const button = row && row.querySelector("." + (refocus.className || "action-called"));
-    if (button) button.focus();
+  if (callPrompt) {
+    const newTr = rowsByKey.get(callPrompt.key);
+    if (newTr) {
+      newTr.querySelector(".actions").replaceChildren(callPrompt.element);
+      callPrompt.tr = newTr;
+      if (focusInPrompt) focused.focus(); // moving an element drops its focus
+    } else if (!callPrompt.saving) {
+      // The follow-up is no longer on the list (someone else logged it), so
+      // the question has nothing to answer.
+      callPrompt = null;
+      if (focusInPrompt) document.getElementById("search-input").focus();
+    }
   }
+
+  if (focusedKey && rowsByKey.has(focusedKey)) {
+    rowsByKey.get(focusedKey).querySelector(".log-call-button").focus();
+  }
+}
+
+/**
+ * The text that identifies one table row, for example
+ * "P-0007|week_6|2026-12-20". The same patient can have several follow-ups,
+ * so the type and date are part of it.
+ */
+function rowKey(row) {
+  return [row.patient_id, row.followup_type, row.scheduled_date].join("|");
 }
 
 // ---------------------------------------------------------------------------
@@ -428,6 +495,24 @@ function setUpDashboardControls() {
     const tile = document.querySelector('.tile-button[data-panel="' + openPanel + '"]');
     togglePanel(null);
     if (tile) tile.focus(); // put keyboard users back where they were
+  });
+
+  // The "Did you reach them?" question closes when the person clicks or taps
+  // anywhere outside it, or presses Escape. The click that opened it reaches
+  // this listener too, after the Log call button has handled it, so that one
+  // click is skipped.
+  document.addEventListener("click", (event) => {
+    if (!callPrompt || event === callPrompt.openedBy) return;
+    if (callPrompt.element.contains(event.target)) return;
+    cancelCallPrompt(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !callPrompt) return;
+    // Only send focus back to the row's Log call button if it was in the
+    // question (or nowhere). If the person had moved on, leave it there.
+    const focused = document.activeElement;
+    const focusWasInPrompt = callPrompt.element.contains(focused) || focused === document.body;
+    cancelCallPrompt(focusWasInPrompt);
   });
 }
 
@@ -615,141 +700,192 @@ function successRateExplanation(data) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Quick actions on a table row
+// 6. Logging a call from a table row
 // ---------------------------------------------------------------------------
-/**
- * The two buttons at the end of a row:
- *   "Called ✓"   one press: saves a successful phone call
- *   "Attempted"  shows "Did you reach them?" with Yes, No and Partial
- */
-function makeQuickActions(row, tr) {
-  const box = document.createElement("div");
-  box.className = "quick-actions";
+// Each row ends with one neutral "Log call" button. Pressing it swaps the
+// button for a small question inside the row:
+//
+//   Did you reach them?   [Reached] [Partly] [No answer] [Cancel]
+//
+// Reached saves contact_successful "yes", which closes that follow-up, so the
+// row fades out. Partly ("partial") and No answer ("no") leave the follow-up
+// open: the question closes and the row keeps a fresh Log call button for
+// the next try. Cancel, Escape or a click outside closes it and saves nothing.
 
-  const called = makeActionButton("Called ✓", "action-called");
-  called.setAttribute("aria-label", "Called " + row.full_name + ", they were reached");
-  called.addEventListener("click", () => logCall(row, tr, "yes", called));
-
-  const attempted = makeActionButton("Attempted", "action-attempted");
-  attempted.setAttribute("aria-label", "Attempted a call to " + row.full_name);
-  attempted.addEventListener("click", () => showAttemptPrompt(row, tr, box));
-
-  box.append(called, attempted);
-  return box;
+/** The "Log call" button at the end of a row. */
+function makeLogCallButton(row, tr) {
+  const button = makeActionButton("Log call", "log-call-button");
+  button.setAttribute("aria-label", "Log call for " + row.full_name);
+  // Lets renderContactTable() find this row's button again to put focus back.
+  button.dataset.key = tr.dataset.key;
+  button.addEventListener("click", (event) => openCallPrompt(row, tr, event));
+  return button;
 }
 
 /**
- * Swaps the two buttons for the "Did you reach them?" question. Escape or
- * Cancel puts the buttons back.
- */
-function showAttemptPrompt(row, tr, box) {
-  const prompt = document.createElement("div");
-  prompt.className = "attempt-prompt";
-  prompt.setAttribute("role", "group");
-  prompt.setAttribute("aria-label", "Did you reach " + row.full_name + "?");
-
-  const question = document.createElement("span");
-  question.className = "attempt-question";
-  question.textContent = "Did you reach them?";
-  prompt.appendChild(question);
-
-  const choices = [
-    ["Yes", "yes", "action-called"],
-    ["No", "no", "action-attempted"],
-    ["Partial", "partial", "action-attempted"],
-  ];
-  choices.forEach(([label, result, style]) => {
-    const button = makeActionButton(label, style);
-    button.addEventListener("click", () => logCall(row, tr, result, button));
-    prompt.appendChild(button);
-  });
-
-  const cancel = makeActionButton("Cancel", "action-quiet");
-  const restore = () => {
-    const fresh = makeQuickActions(row, tr);
-    prompt.replaceWith(fresh);
-    fresh.querySelector(".action-attempted").focus();
-  };
-  cancel.addEventListener("click", restore);
-  prompt.appendChild(cancel);
-  prompt.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") restore();
-  });
-
-  box.replaceWith(prompt);
-  prompt.querySelector("button").focus();
-}
-
-/**
- * Saves one phone call for this row through the addFollowup action.
- * result is "yes", "no" or "partial".
+ * Swaps a row's Log call button for the "Did you reach them?" question, and
+ * closes any question open in another row. Focus goes to Reached, so a
+ * keyboard user can press Enter on Log call and then Enter again to save
+ * "Reached".
  *
- * The follow-up is saved with the row's own patient, type and scheduled
- * date, so the server knows which planned contact the call was about. A
- * "yes" closes that contact: the row fades out. "No" and "partial" leave the
- * contact open, so the row stays, and the toast says so.
+ * While an answer is being saved, a click on another row's Log call button
+ * does nothing, so one save always finishes before the next question opens.
  */
-async function logCall(row, tr, result, pressedButton) {
-  const buttons = Array.from(tr.querySelectorAll(".action-button"));
-  buttons.forEach((b) => {
-    b.disabled = true;
+function openCallPrompt(row, tr, openedBy) {
+  if (callPrompt && callPrompt.saving) return;
+  closeCallPrompt(false);
+
+  // role="group" with a name: when focus moves inside, a screen reader reads
+  // out "Log call for <name>" before the first button.
+  const prompt = document.createElement("div");
+  prompt.className = "call-prompt";
+  prompt.setAttribute("role", "group");
+  prompt.setAttribute("aria-label", "Log call for " + row.full_name);
+
+  const question = document.createElement("p");
+  question.className = "call-question";
+  question.textContent = "Did you reach them?";
+
+  const buttons = document.createElement("div");
+  buttons.className = "call-answers";
+  CALL_ANSWERS.forEach((answer) => {
+    const button = makeActionButton(answer.label, "call-answer");
+    button.setAttribute("aria-label", answer.label + ", " + row.full_name);
+    button.addEventListener("click", () => saveCall(answer, button));
+    buttons.appendChild(button);
   });
-  pressedButton.classList.add("is-busy");
-  pressedButton.setAttribute("aria-busy", "true");
+  const cancel = makeActionButton("Cancel", "call-cancel");
+  cancel.setAttribute("aria-label", "Cancel, " + row.full_name);
+  cancel.addEventListener("click", () => cancelCallPrompt(true));
+  buttons.appendChild(cancel);
+
+  prompt.append(question, buttons);
+  prompt.addEventListener("keydown", (event) => {
+    // Holding Enter down repeats it. The first press opened this question;
+    // the repeats must not then save "Reached" by themselves.
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+  });
+
+  tr.querySelector(".actions").replaceChildren(prompt);
+  callPrompt = { key: tr.dataset.key, row, tr, element: prompt, saving: false, openedBy };
+  buttons.querySelector(".call-answer").focus();
+}
+
+/**
+ * Closes the open question without saving anything (Cancel, Escape or a
+ * click outside it). Does nothing while an answer is being saved, so the
+ * person always sees how the save ended.
+ */
+function cancelCallPrompt(returnFocus) {
+  if (callPrompt && callPrompt.saving) return;
+  closeCallPrompt(returnFocus);
+}
+
+/**
+ * Puts a fresh Log call button back where the open question was. With
+ * returnFocus, keyboard focus goes to that button, so the person is back
+ * where they started.
+ */
+function closeCallPrompt(returnFocus) {
+  if (!callPrompt) return;
+  const { row, tr, element } = callPrompt;
+  callPrompt = null;
+  const button = makeLogCallButton(row, tr);
+  element.replaceWith(button);
+  if (returnFocus) button.focus();
+}
+
+/**
+ * Saves the answer the person pressed as a phone call, through the
+ * addFollowup action.
+ *
+ * While it is sending, all four buttons are disabled and the pressed one
+ * shows a spinner. If the save fails, nothing was written: an error toast
+ * says why, the buttons work again and the question stays open, so the
+ * person can simply press the answer again.
+ */
+async function saveCall(answer, pressedButton) {
+  const state = callPrompt;
+  if (!state || state.saving) return;
+  state.saving = true;
+  const buttons = Array.from(state.element.querySelectorAll(".action-button"));
+  setBusy(buttons, pressedButton, true);
 
   try {
-    await postToServer({
-      action: "addFollowup",
-      followup: {
-        patient_id: row.patient_id,
-        scheduled_date: row.scheduled_date,
-        followup_type: row.followup_type,
-        contact_successful: result,
-        contact_method: "phone",
-        contact_attempted_date: todayInSouthAfrica(),
-      },
-    });
+    await postToServer({ action: "addFollowup", followup: followupForCall(state.row, answer) });
   } catch (err) {
-    // Nothing was saved: the row stays and its buttons work again.
-    pressedButton.classList.remove("is-busy");
-    pressedButton.removeAttribute("aria-busy");
-    buttons.forEach((b) => {
-      b.disabled = false;
-    });
+    state.saving = false;
+    setBusy(buttons, pressedButton, false);
     showToast("Not saved: " + err.message, "error");
+    pressedButton.focus();
     return;
   }
 
-  if (result === "yes") {
-    showToast("Saved: " + row.full_name + " was reached.", "success");
-    removeRow(tr);
+  state.saving = false;
+  showToast(answer.saved(state.row.full_name), "success");
+  if (answer.result === "yes") {
+    // The follow-up is closed, so its row leaves the list. The buttons stay
+    // disabled while it fades out.
+    pressedButton.classList.remove("is-busy");
+    pressedButton.removeAttribute("aria-busy");
+    callPrompt = null;
+    removeRow(state.tr);
   } else {
-    // The row stays: put its two buttons back, ready for the next call.
-    const fresh = makeQuickActions(row, tr);
-    tr.querySelector(".attempt-prompt, .quick-actions").replaceWith(fresh);
-    fresh.querySelector(".action-attempted").focus();
-    const word = result === "no" ? "not reached" : "partly reached";
-    showToast(
-      "Saved: " + row.full_name + " " + word + ". They stay on the list until they are reached.",
-      "success"
-    );
+    closeCallPrompt(true);
   }
   refreshInBackground();
 }
 
-/** Fades a row out, then removes it and moves keyboard focus to a sensible place. */
+/**
+ * The follow-up row a call saves. It carries the table row's own patient,
+ * type and scheduled date, so the server knows which planned contact the
+ * call was about. The call is dated today in South Africa.
+ */
+function followupForCall(row, answer) {
+  return {
+    patient_id: row.patient_id,
+    scheduled_date: row.scheduled_date,
+    followup_type: row.followup_type,
+    contact_successful: answer.result,
+    contact_method: "phone",
+    contact_attempted_date: todayInSouthAfrica(),
+  };
+}
+
+/** Disables the question's buttons and shows the spinner on the pressed one, or undoes that. */
+function setBusy(buttons, pressedButton, busy) {
+  buttons.forEach((button) => {
+    button.disabled = busy;
+  });
+  pressedButton.classList.toggle("is-busy", busy);
+  if (busy) {
+    pressedButton.setAttribute("aria-busy", "true");
+  } else {
+    pressedButton.removeAttribute("aria-busy");
+  }
+}
+
+/**
+ * Fades a row out, then removes it. Keyboard focus moves to the Log call
+ * button of the next row the search and filter still show, or to the
+ * search box when there is none.
+ */
 function removeRow(tr) {
-  const next = tr.nextElementSibling;
   tr.classList.add("row-leaving");
   setTimeout(() => {
+    // If fresh numbers already rebuilt the table, this row is gone and focus
+    // has been looked after there.
+    if (!tr.isConnected) return;
+    let next = tr.nextElementSibling;
+    while (next && next.hidden) next = next.nextElementSibling;
     tr.remove();
     applyFilters();
-    const target = next && next.isConnected && next.querySelector(".action-called");
+    const target = next && next.querySelector(".log-call-button");
     (target || document.getElementById("search-input")).focus();
   }, ROW_FADE_MS);
 }
 
-/** A small button with room for the loading spinner. */
+/** A button with room for the loading spinner. */
 function makeActionButton(label, style) {
   const button = document.createElement("button");
   button.type = "button";
@@ -917,6 +1053,7 @@ function showSignedOut(message) {
   // Remove patient details left over from a signed-in view, so nothing
   // personal stays in the page on a shared computer.
   dashboardData = null;
+  callPrompt = null;
   document.getElementById("overdue-rows").replaceChildren();
   document.getElementById("detail-list").replaceChildren();
   togglePanel(null);

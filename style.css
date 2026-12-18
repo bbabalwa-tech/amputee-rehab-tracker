@@ -27,8 +27,6 @@
   --colour-red-bar: #b3261e;
   --colour-dark-red: #6e1410;
   --colour-green: #1e6b3a;
-  --colour-green-hover: #154f2a;
-  --colour-amber-soft: #fdf3e2;
   --colour-blue: #1d5c8c;
   --colour-blue-soft: #e4eef6;
 
@@ -725,51 +723,43 @@ h2 {
 }
 
 /* ------------------------------------------------------------------ */
-/* Quick action buttons at the end of each row                          */
+/* Logging a call: the Log call button and the "Did you reach them?"    */
+/* question that replaces it inside the row                             */
 /* ------------------------------------------------------------------ */
-.quick-actions,
-.attempt-prompt {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.4rem;
-}
 
-.attempt-prompt {
-  padding: 0.35rem 0.5rem;
-  background: var(--colour-amber-soft);
-  border-radius: var(--radius);
-  animation: panel-in 180ms var(--ease);
-}
-
-.attempt-question {
-  margin-right: 0.25rem;
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
+/* Shared by every button in this part. Neutral on purpose: no green or red,
+   because the colour of a button must not look like a result that is
+   already true. Each button is at least 44px tall, a comfortable size for a
+   thumb. */
 .action-button {
   position: relative;
-  min-height: 2.25rem;
-  padding: 0.35rem 0.8rem;
+  min-height: 2.75rem;
+  padding: 0.45rem 0.9rem;
   font: inherit;
   font-size: 0.875rem;
   font-weight: 600;
+  color: var(--colour-text);
   white-space: nowrap;
-  border: 1px solid transparent;
+  background: var(--colour-surface);
+  border: 1px solid var(--colour-border);
   border-radius: var(--radius);
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(31, 41, 51, 0.12);
+  box-shadow: var(--shadow-card);
   transition:
     transform var(--speed) var(--ease),
     box-shadow var(--speed) var(--ease),
+    border-color var(--speed) var(--ease),
     background-color var(--speed) var(--ease);
 }
 
-.action-button:hover:not(:disabled) {
+/* Hover and keyboard focus lift the button a little, so it reads as
+   something to press. The yellow focus outline comes from the rule near the
+   top of this file. */
+.action-button:hover:not(:disabled),
+.action-button:focus-visible {
+  border-color: #b8bec4;
+  box-shadow: var(--shadow-lifted);
   transform: translateY(-1px);
-  box-shadow: 0 3px 8px rgba(31, 41, 51, 0.16);
 }
 
 .action-button:disabled {
@@ -777,29 +767,57 @@ h2 {
   opacity: 0.6;
 }
 
-.action-called {
-  color: #ffffff;
-  background: var(--colour-green);
+/* The question box. On a phone it takes the full width of the card, under
+   the "Log a call" label; in the wide table it sits in the last column. */
+.call-prompt {
+  flex: 1 1 100%;
+  padding: 0.6rem;
+  text-align: left;
+  background: var(--colour-page);
+  border: 1px solid var(--colour-border);
+  border-radius: var(--radius);
+  animation: panel-in 180ms var(--ease);
 }
 
-.action-called:hover:not(:disabled) {
-  background: var(--colour-green-hover);
+.call-question {
+  margin-bottom: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
-.action-attempted {
-  color: var(--colour-amber);
-  background: var(--colour-amber-soft);
-  border-color: var(--colour-amber-bar);
+/* Two buttons per line: Reached and Partly, then No answer and Cancel. Two
+   equal columns fit a 375px wide phone and keep the table column narrow.
+   minmax(0, 1fr) lets a column shrink below its text width instead of
+   pushing the box wider than the screen. */
+.call-answers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
 }
 
-.action-attempted:hover:not(:disabled) {
-  background: #fae6c4;
+.call-answers .action-button {
+  padding-right: 0.5rem;
+  padding-left: 0.5rem;
 }
 
-.action-quiet {
+/* Cancel saves nothing, so it is the quietest button. */
+.call-cancel {
   color: var(--colour-text-muted);
   background: transparent;
   box-shadow: none;
+}
+
+/* On a phone the "Log a call" line wraps, so an open question goes onto its
+   own line under the label instead of being squeezed beside it. */
+.overdue-table td.actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+@media (min-width: 48rem) {
+  .overdue-table td.actions {
+    min-width: 15rem;
+  }
 }
 
 /* While a request is running: the label fades out and a spinner turns in
@@ -890,7 +908,8 @@ h2 {
   }
 
   .tile-button:hover,
-  .action-button:hover:not(:disabled) {
+  .action-button:hover:not(:disabled),
+  .action-button:focus-visible {
     transform: none;
   }
 }

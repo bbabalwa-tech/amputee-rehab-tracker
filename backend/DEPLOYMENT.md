@@ -35,8 +35,9 @@ what to do:
 
 Any other `action` is refused with "Unknown action" and nothing is written.
 
-Since Session 8 the dashboard page writes as well as reads: the **Called ✓**
-and **Attempted** buttons on a table row send `addFollowup`.
+Since Session 8 the dashboard page writes as well as reads: the **Log call**
+button on a table row sends `addFollowup` (since Session 8.1; Session 8 had
+**Called ✓** and **Attempted** buttons that sent the same request).
 
 ### The `followup` fields
 
