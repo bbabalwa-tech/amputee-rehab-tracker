@@ -551,3 +551,144 @@ test("page 23. the overdue tile shows the live critical count, and nothing for a
   t.page.renderDashboard(older);
   assert.equal(t.document.getElementById("critical-note").textContent, "");
 });
+
+// ---------------------------------------------------------------------------
+// The "Total active patients" tile: every active patient, with a search box
+// ---------------------------------------------------------------------------
+/** A dashboard answer whose all-patients list holds these rows. */
+function withAllActive(rows) {
+  return Object.assign(demoRows(), {
+    total_active_patients: rows.length,
+    due_soon: 1,
+    recently_due: 1,
+    overdue_count: 1,
+    critical_count: 1,
+    contact_success_rate_30d: 100,
+    all_active_patients: rows,
+  });
+}
+
+const ALL_ACTIVE = [
+  {
+    patient_id: "p1",
+    full_name: "Johannes van Wyk",
+    primary_phone: "082 111 2222",
+    assigned_practitioner: "Dr Naidoo",
+  },
+  {
+    patient_id: "p2",
+    full_name: "Lerato Mokoena",
+    primary_phone: "0733334444",
+    assigned_practitioner: "Sister Dube",
+  },
+  { patient_id: "p3", full_name: "Sipho Khumalo", primary_phone: "", assigned_practitioner: "" },
+];
+
+/** Opens the all-patients panel on a fresh page and returns handy lookups. */
+function allActivePage(rows) {
+  const t = tablePage();
+  t.page.renderDashboard(withAllActive(rows || ALL_ACTIVE));
+  t.page.togglePanel("all-active");
+  const list = t.document.getElementById("detail-list");
+  return Object.assign(t, {
+    list,
+    shownNames: () => list.children.filter((li) => !li.hidden).map((li) => li.textContent),
+    search(text) {
+      t.document.getElementById("detail-search-input").value = text;
+      dispatch(t.document.getElementById("detail-search-input"), "input");
+      t.timers.flush();
+    },
+  });
+}
+
+test("page 24. Total active patients opens every active patient, each name linking to their record", () => {
+  const t = allActivePage();
+  assert.equal(t.document.getElementById("detail-title").textContent, "All active patients");
+  assert.equal(t.list.children.length, 3);
+  assert.equal(t.document.getElementById("detail-search").hidden, false);
+  assert.ok(t.list.classList.contains("detail-list-scroll"));
+
+  const first = t.list.children[0];
+  const link = first.querySelector(".patient-link");
+  assert.equal(link.textContent, "Johannes van Wyk");
+  assert.equal(link.href, "patient.html?id=p1");
+  // The phone is tappable, with the spaces taken out of the tel: address.
+  const phone = first.querySelectorAll("a").find((a) => a.href.startsWith("tel:"));
+  assert.equal(phone.href, "tel:0821112222");
+  assert.ok(first.textContent.includes("Dr Naidoo"));
+
+  // No phone and no practitioner read as words, not blanks.
+  assert.ok(t.list.children[2].textContent.includes("No number"));
+  assert.ok(t.list.children[2].textContent.includes("Not assigned"));
+});
+
+test("page 25. the panel search finds by name, phone (spaces ignored) or practitioner, ignoring capitals", () => {
+  const t = allActivePage();
+  const count = t.document.getElementById("detail-search-count");
+  const noMatch = t.document.getElementById("detail-no-match");
+
+  t.search("MOKOENA");
+  assert.equal(t.shownNames().length, 1);
+  assert.ok(t.shownNames()[0].startsWith("Lerato Mokoena"));
+  assert.equal(count.textContent, "Showing 1 of 3");
+
+  t.search("van wyk");
+  assert.ok(t.shownNames()[0].startsWith("Johannes van Wyk"));
+
+  t.search("0821112"); // typed without the spaces the Sheet has
+  assert.ok(t.shownNames()[0].startsWith("Johannes van Wyk"));
+
+  t.search("sister dube");
+  assert.ok(t.shownNames()[0].startsWith("Lerato Mokoena"));
+
+  t.search("nobody like this");
+  assert.equal(t.shownNames().length, 0);
+  assert.equal(noMatch.hidden, false);
+
+  t.search("");
+  assert.equal(t.shownNames().length, 3);
+  assert.equal(noMatch.hidden, true);
+  assert.equal(count.textContent, "");
+});
+
+test("page 26. the search is kept when fresh numbers arrive, and cleared when the panel is opened again", () => {
+  const t = allActivePage();
+  t.search("khumalo");
+  assert.equal(t.shownNames().length, 1);
+
+  // A call saved from the table refreshes the dashboard while the panel is open.
+  t.page.renderDashboard(withAllActive(ALL_ACTIVE));
+  assert.equal(t.shownNames().length, 1, "still filtered after the refresh");
+
+  t.page.togglePanel("all-active"); // pressing the tile again closes the panel
+  t.page.togglePanel("all-active"); // and pressing it once more opens it fresh
+  assert.equal(t.document.getElementById("detail-search-input").value, "");
+  assert.equal(t.shownNames().length, 3);
+});
+
+test("page 27. the search box is only on the all-patients panel", () => {
+  const t = allActivePage();
+  t.page.togglePanel("overdue");
+  assert.equal(t.document.getElementById("detail-search").hidden, true);
+  assert.equal(t.list.classList.contains("detail-list-scroll"), false);
+});
+
+test("page 28. an older web app without the list, or a clinic with no active patients, gets a plain message", () => {
+  const older = tablePage();
+  const data = withAllActive([]);
+  delete data.all_active_patients;
+  older.page.renderDashboard(data);
+  older.page.togglePanel("all-active");
+  assert.equal(
+    older.document.getElementById("detail-intro").textContent,
+    "This list appears once the updated web app is deployed."
+  );
+  assert.equal(older.document.getElementById("detail-search").hidden, true);
+
+  const empty = allActivePage([]);
+  assert.equal(
+    empty.document.getElementById("detail-intro").textContent,
+    "No active patients yet."
+  );
+  assert.equal(empty.document.getElementById("detail-search").hidden, true);
+});

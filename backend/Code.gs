@@ -1253,11 +1253,17 @@ function rowForPage_(row, columns, timeZone) {
  * their family. The success rate counts every call made (each row with a
  * contact_attempted_date), for any patient.
  *
+ * all_active_patients lists every active patient, A to Z by name, whether or
+ * not they have a follow-up due. It is what the "Total active patients" tile
+ * opens, so a clinician can find anyone from the dashboard. It has no cap:
+ * a clinic with 500 active patients gets 500 rows. Each row carries only
+ * what that list shows (id, name, phone, practitioner), nothing clinical.
+ *
  * @return {Object} { ok: true, total_active_patients, due_soon, recently_due,
  *   overdue_count, critical_count, contact_success_rate_30d,
  *   contact_attempts_30d, contact_successes_30d, overdue_patients,
  *   due_soon_patients, recently_due_patients, critical_patients,
- *   generated_at } or { ok: false, error: "..." }
+ *   all_active_patients, generated_at } or { ok: false, error: "..." }
  */
 function getDashboardData() {
   try {
@@ -1295,7 +1301,15 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
     if (id) patientsById[id] = p;
   });
 
-  const totalActive = patients.filter(isActive_).length;
+  const allActiveRows = patients.filter(isActive_).map(function (p) {
+    return {
+      patient_id: cleanText_(p.patient_id),
+      full_name: cleanText_(p.full_name),
+      primary_phone: cleanText_(p.primary_phone),
+      assigned_practitioner: cleanText_(p.assigned_practitioner),
+    };
+  });
+  sortByName_(allActiveRows);
   let attempts30d = 0;
   let successes30d = 0;
 
@@ -1376,7 +1390,7 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
   const cap = DASHBOARD.MAX_OVERDUE_ROWS;
   return {
     ok: true,
-    total_active_patients: totalActive,
+    total_active_patients: allActiveRows.length,
     due_soon: dueSoonRows.length,
     recently_due: recentlyDueRows.length,
     overdue_count: overdueRows.length, // critical follow-ups are counted here too
@@ -1389,8 +1403,24 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
     due_soon_patients: dueSoonRows.slice(0, cap),
     recently_due_patients: recentlyDueRows.slice(0, cap),
     critical_patients: criticalRows.slice(0, cap),
+    all_active_patients: allActiveRows, // no cap: every active patient
     generated_at: null, // getDashboardData() fills this in
   };
+}
+
+/**
+ * Sorts list rows A to Z by full_name, ignoring capitals, so "van Wyk" sits
+ * among the Vs and not after every capitalised name. Two patients with the
+ * same name are put in patient_id order, so the list doesn't swap them
+ * around between page loads.
+ */
+function sortByName_(rows) {
+  rows.sort(function (a, b) {
+    const nameA = a.full_name.toLowerCase();
+    const nameB = b.full_name.toLowerCase();
+    if (nameA !== nameB) return nameA < nameB ? -1 : 1;
+    return a.patient_id < b.patient_id ? -1 : a.patient_id > b.patient_id ? 1 : 0;
+  });
 }
 
 /** Sorts list rows by a day count (smallest first if ascending), then by name. */

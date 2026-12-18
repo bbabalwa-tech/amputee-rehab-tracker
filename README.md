@@ -88,6 +88,10 @@ Built so far:
 - Critical tier replaces the old label for the same rows everywhere: more than
   21 days late with no successful contact, shown with a small **i** that
   explains why it matters. 143 offline tests in all.
+- Find any patient from the dashboard: the **Total active patients** tile
+  opens every active patient, A to Z, with a search box (name, phone or
+  practitioner). Each name opens that patient's record, whether or not
+  they have a follow-up due. 174 offline tests in all.
 
 Coming next:
 

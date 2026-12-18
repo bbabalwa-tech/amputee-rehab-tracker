@@ -931,6 +931,61 @@ backend is redeployed. Nothing is written wrongly either way.
 7. The next morning, the newest `schedule_run` row on the **Audit Log**
    tab says "1 patient" or "N patients" correctly.
 
+## Session 11.6: find any patient from the Total active patients tile
+
+This change:
+
+- adds `all_active_patients` to the `getDashboard` answer: every patient
+  whose status is `active`, A to Z by name, with only `patient_id`,
+  `full_name`, `primary_phone` and `assigned_practitioner`. There is no cap.
+- makes the **Total active patients** tile a button like the other four.
+  It opens the panel under the tiles with that list and a search box that
+  finds patients by name, phone or practitioner. Each name opens the
+  patient's record.
+
+`appsscript.json` did not change, so Google asks for no new permission.
+
+### Deploy order: backend first, then merge
+
+If you merge first, the tile still opens, but the panel says "This list
+appears once the updated web app is deployed." until the backend is
+redeployed. Nothing is written wrongly either way.
+
+1. Open a private window (**Ctrl+Shift+N**) and sign in to
+   https://script.google.com as blossworkflows@gmail.com only. Open the
+   Apps Script project **Amputee Rehab Tracker Backend**.
+2. In another tab of the same window, open the pull request on GitHub and
+   click **Files changed**. In the file list on the left, click
+   `backend/Code.gs`. Not any file under `backend/tests/`: those are test
+   files and must never go into Apps Script. Click the three dots (**...**)
+   on the `backend/Code.gs` header, choose **View file**, then click the
+   copy icon next to **Raw**. In the editor's `Code.gs`, press **Ctrl+A**,
+   **Ctrl+V**, then **Ctrl+S**.
+3. Run `testGetDashboardData` from the function menu. The log shows
+   `"ok": true` and an `all_active_patients` list.
+4. Click **Deploy**, then **Manage deployments**, select the deployment,
+   click the pencil (**Edit**), choose **New version**, type
+   `v9 all active patients list`, and click **Deploy**. The URL stays the
+   same.
+5. Back on GitHub, when the **tests** and **lint** checks are green, click
+   **Merge pull request**.
+6. Wait two minutes, then check the page as below.
+
+### Checking it
+
+1. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a
+   private window, press **Ctrl+Shift+R**, and sign in.
+2. The **Total active patients** tile now lifts on hover and says **Show
+   who**. Click it. The panel lists every active patient A to Z, and the
+   count above the list matches the number on the tile.
+3. Type part of a name in the panel's search box (for example `mokoena`).
+   The list narrows as you type and says "Showing 1 of N". Try part of a
+   phone number with spaces, then a practitioner's name.
+4. Click a patient who is not in the **Patients needing contact** table.
+   Their record opens.
+5. On a phone, the list scrolls inside the panel and each phone number
+   opens the dialler.
+
 ## Adding and removing staff
 
 The **Staff** tab in the clinic's Sheet is the list of everyone who may use

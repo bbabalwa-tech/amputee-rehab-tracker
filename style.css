@@ -730,6 +730,33 @@ h2 {
   color: var(--colour-text-muted);
 }
 
+/* The search box inside the "Total active patients" panel. It reuses the
+   toolbar look of the search over the contact table. */
+.detail-search {
+  margin: 1rem 0 0;
+}
+
+.detail-panel .empty-message {
+  margin-top: 1rem;
+}
+
+/* The all-patients list scrolls inside the panel once it is taller than
+   about ten patients, so hundreds of names don't push the contact table far
+   down the page. A soft shadow at the bottom hints there is more below. */
+.detail-list-scroll {
+  max-height: min(32rem, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain; /* reaching the end doesn't scroll the page */
+  border-bottom: 1px solid var(--colour-border);
+  /* Two layers. The shadow stays at the bottom edge of the box ("scroll").
+     The white cover sits after the last patient ("local", so it moves with
+     the list) and hides the shadow once the end of the list is reached. */
+  background:
+    linear-gradient(transparent, var(--colour-surface) 70%) bottom / 100% 1.5rem no-repeat local,
+    radial-gradient(farthest-side at 50% 100%, rgba(31, 41, 51, 0.14), transparent) bottom / 100%
+      0.75rem no-repeat scroll;
+}
+
 /* A quiet outlined button, for Close and Cancel. */
 .button-quiet {
   margin-top: 0;
