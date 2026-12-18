@@ -15,6 +15,7 @@
     "ContentService": "readonly",
     "Session": "readonly",
     "Utilities": "readonly",
+    "UrlFetchApp": "readonly",
     "Logger": "readonly"
   },
   "overrides": [
@@ -31,6 +32,14 @@
       },
       "rules": {
         "no-unused-vars": ["error", { "vars": "local" }]
+      }
+    },
+    {
+      // app.js uses Google's sign-in library, which it loads at run time and
+      // which then creates the global "google".
+      "files": ["app.js"],
+      "globals": {
+        "google": "readonly"
       }
     },
     {

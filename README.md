@@ -20,12 +20,16 @@ scheduled contact happen and keeps a record of it.
 ## How it is built
 
 - **Google Sheets** holds the data. Each clinic gets its own spreadsheet with
-  three tabs: Patients, Followups and Audit Log.
+  four tabs: Patients, Followups, Audit Log, and Staff (the list of people
+  allowed to use the tracker).
 - **Google Apps Script** is the backend: small programs that run inside
   Google's own servers, attached to the Google account, and do all the reading
   and writing to the Sheet. Nobody edits the Sheet by hand.
 - **GitHub Pages** hosts the screens people use (the frontend). The dashboard
   is live at <https://bbabalwa-tech.github.io/amputee-rehab-tracker/>.
+- **Sign in with Google** controls access. Staff sign in on the dashboard
+  page, and the backend checks their Google sign-in and the Staff tab before
+  it reads or writes anything.
 - The screens are plain HTML, CSS and JavaScript, with no frameworks.
 - There is no server to rent, patch or maintain. Google and GitHub run
   everything.
@@ -50,6 +54,9 @@ Built so far:
   needing contact, most overdue first.
 - Continuous integration (CI): GitHub runs the tests, the linter and the
   formatting check on every push and every pull request.
+- Access control: Google sign-in on the dashboard, and an allow list of staff
+  in the Staff tab. Anyone not on the list is refused, and refused sign-ins
+  are written to the Audit Log. Covered by 20 offline tests.
 
 Coming next:
 
@@ -64,8 +71,8 @@ The full V1 plan is in the
 ## Repository layout
 
 - `index.html`, `style.css` and `app.js` are the dashboard page. GitHub Pages
-  serves them from the root of the `main` branch. The web app address and
-  clinic name are set at the top of `app.js`.
+  serves them from the root of the `main` branch. The web app address, the
+  clinic name and the Google sign-in client ID are set at the top of `app.js`.
 - `/backend/` holds the Apps Script code, its offline tests and the
   step-by-step deployment guide.
 - `/.github/workflows/test.yml` is the CI workflow.
@@ -76,8 +83,9 @@ The full V1 plan is in the
 
 If you want to run this yourself, follow
 [backend/DEPLOYMENT.md](backend/DEPLOYMENT.md). It walks through setting up
-the Apps Script project, giving it permission to use your Sheet, deploying it
-as a web app, and testing it.
+the Apps Script project, giving it permission to use your Sheet, creating the
+Google sign-in client ID, setting up the Staff tab, deploying it as a web app,
+and testing it.
 
 ## Development
 
@@ -95,8 +103,10 @@ The CI workflow runs the tests, the linter and the formatting check on every
 push and every pull request. A pull request should only be merged when all of
 them pass.
 
-To see the dashboard locally, open `index.html` in a browser. It reads the
-live demo web app set at the top of `app.js`.
+The dashboard only works from <https://bbabalwa-tech.github.io>, because
+Google sign-in only runs on the web addresses listed for the client ID in
+Google Cloud. Opening `index.html` straight from your computer shows the page,
+but the sign-in button will not work there.
 
 ## Code style
 
@@ -116,13 +126,12 @@ lints cleanly.
 
 ## Security and POPIA notice
 
-The current web app accepts requests from anyone who has its address, with no
-sign-in, and the public dashboard page shows patient names and phone numbers
-to anyone who opens it. Until access control is added later in the build, use
-it only with made-up test patients. Never enter a real patient's details.
-This is tracked publicly as
-[GitHub issue #3](https://github.com/bbabalwa-tech/amputee-rehab-tracker/issues/3)
-and must be closed before any demo with real data.
+The web app only answers people who sign in with Google and are active on
+the clinic's Staff tab
+([GitHub issue #3](https://github.com/bbabalwa-tech/amputee-rehab-tracker/issues/3),
+closed by the sign-in lock-down). Even so, use only made-up test patients
+until the POPIA steps below are in place. Never enter a real patient's
+details before then.
 
 POPIA is South Africa's Protection of Personal Information Act. Health data
 is special personal information under that Act, so the system is designed to

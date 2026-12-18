@@ -3,14 +3,21 @@
  *
  * This is the server side of the tracker. It runs on Google's servers as a
  * standalone Apps Script project (not attached to the Sheet), opens the
- * client's Google Sheet by its ID, and writes new patients into it.
+ * client's Google Sheet by its ID, and reads and writes patients there.
+ *
+ * Who may use it: every web request must carry a Google sign-in token, and
+ * the email address inside that token must be on the Staff tab with
+ * active "yes" (section 4). Requests without one are refused.
  *
  * What is in this file:
- *   CONFIG                  settings for one client (which Sheet, which tabs)
+ *   CONFIG                  settings for one client (which Sheet, which tabs, sign-in)
  *   addPatient()            checks and saves one new patient, then writes an audit entry
  *   getDashboardData()      reads both tabs and works out the dashboard numbers
- *   doPost()                web entry point for writing: an HTTP POST becomes addPatient()
- *   doGet()                 web entry point for reading: an HTTP GET returns getDashboardData()
+ *   checkAccess_()          checks the sign-in token and the Staff tab
+ *   doPost()                web entry point: every request from the dashboard page
+ *   doGet()                 web entry point for opening the URL in a browser: always refuses
+ *   setupStaffTab()         editor button: creates the Staff tab and adds the owner
+ *   testStaffAccess()       editor button: prints whether the owner is allowed in
  *   testAddPatient()        editor button: adds one fake patient
  *   testGetDashboardData()  editor button: prints the dashboard numbers
  *
@@ -29,8 +36,36 @@ const CONFIG = {
   PATIENTS_TAB: "Patients",
   FOLLOWUPS_TAB: "Followups",
   AUDIT_TAB: "Audit Log",
+  STAFF_TAB: "Staff",
   TENANT_NAME: "Demo Clinic",
+
+  // The OAuth client ID created in Google Cloud for the dashboard page (see
+  // backend/DEPLOYMENT.md). It is not a secret: the dashboard page shows it to
+  // every visitor. It must be the same value as GOOGLE_CLIENT_ID in app.js.
+  // While it is empty, every web request is refused.
+  GOOGLE_CLIENT_ID: "237809060652-4spqkft3rmqr1raftalebbo6ktlpeap8.apps.googleusercontent.com",
+
+  // The Google account that owns this project and the Sheet. It is always
+  // allowed in, even if the Staff tab is missing, empty or edited by mistake,
+  // so the owner can never lock themselves out. To change the owner, change
+  // the code and redeploy.
+  OWNER_EMAIL: "blossworkflows@gmail.com",
+  OWNER_NAME: "Babalwa Bam",
 };
+
+// Columns of the Staff tab, in order. setupStaffTab() writes these headers.
+const STAFF_HEADERS = ["email", "full_name", "role", "active", "added_at", "added_by"];
+
+// Roles allowed in the Staff tab's role column. For now both roles may read
+// the dashboard and add patients. The split comes later if a clinic needs it.
+const STAFF_ROLES = ["admin", "staff"];
+
+// Google's service that checks a sign-in token and returns what is inside it.
+const TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo";
+
+// A Google sign-in token says who made it in its "iss" field. Google uses
+// either of these two values.
+const GOOGLE_ISSUERS = ["accounts.google.com", "https://accounts.google.com"];
 
 // Dashboard rules, in days. Changing a number here changes the dashboard.
 const DASHBOARD = {
@@ -56,9 +91,13 @@ const SERVER_FILLED_FIELDS = ["patient_id", "created_at", "updated_at", "created
  *
  * @param {Object} patientData  Keys are Patients tab column names, for example
  *                              { full_name: "...", primary_phone: "..." }.
+ * @param {string} actorEmail   Who is adding the patient: the signed-in staff
+ *                              member's email from checkAccess_(). Left out
+ *                              when run from the editor, where the owner's
+ *                              email is used instead.
  * @return {Object} { ok: true, patient_id: "..." } or { ok: false, error: "..." }
  */
-function addPatient(patientData) {
+function addPatient(patientData, actorEmail) {
   try {
     // Step 1: make sure we were given an object, not nothing or a list.
     if (!patientData || typeof patientData !== "object" || Array.isArray(patientData)) {
@@ -75,7 +114,9 @@ function addPatient(patientData) {
 
     // Step 3: copy the caller's fields, then set the server-filled ones.
     const now = new Date().toISOString(); // e.g. 2026-12-17T14:05:09.123Z (UTC time)
-    const userEmail = Session.getEffectiveUser().getEmail();
+    // The web app runs as the owner, so Session would always give the
+    // owner's email. The signed-in person's email comes in as actorEmail.
+    const userEmail = actorEmail || Session.getEffectiveUser().getEmail();
     const patientId = Utilities.getUuid();
 
     const record = {};
@@ -242,48 +283,381 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Web entry points
+// 4. Who may use the web app
+// ---------------------------------------------------------------------------
+// How sign-in works, step by step:
+//  1. On the dashboard page, the person presses "Sign in with Google".
+//     Google gives the page an ID token: a long piece of text, signed by
+//     Google, that says "this is name@example.com, signed in just now, for
+//     the app with this client ID". It stops working after about an hour.
+//  2. The page sends that token with every request (inside the POST body).
+//  3. checkAccess_() asks Google whether the token is genuine and still valid,
+//     checks it was made for OUR client ID, then looks the email up in the
+//     Staff tab. Only then does the request go ahead.
+//
+// Every refusal has a "code" the dashboard page uses to decide what to show:
+//   auth_required          no token, or Google did not accept it: sign in again
+//   not_allowed            a real Google account, but not an active Staff member
+//   server_not_configured  CONFIG.GOOGLE_CLIENT_ID is empty, so nobody gets in
+//   bad_request            the request itself was malformed
+//   use_post               someone opened the URL in a browser (doGet)
+
+/**
+ * Decides whether a request may go ahead.
+ *
+ * @param {string} idToken  The Google ID token the dashboard page sent.
+ * @return {Object} { ok: true, email, role, via } when allowed, where via is
+ *   "staff_tab" or "owner". Otherwise { ok: false, code, error } and, when we
+ *   know who was refused, email.
+ */
+function checkAccess_(idToken) {
+  if (isBlank_(CONFIG.GOOGLE_CLIENT_ID)) {
+    return refusal_(
+      "server_not_configured",
+      "Sign-in is not set up on the server yet (GOOGLE_CLIENT_ID is empty in Code.gs)."
+    );
+  }
+  if (isBlank_(idToken)) {
+    return refusal_("auth_required", "Please sign in with Google to use the tracker.");
+  }
+
+  const claims = fetchTokenInfo_(String(idToken));
+  const problem = findTokenProblem_(claims, CONFIG.GOOGLE_CLIENT_ID, Date.now() / 1000);
+  if (problem) {
+    return refusal_(
+      "auth_required",
+      "Your Google sign-in could not be accepted (" + problem + "). Please sign in again."
+    );
+  }
+
+  const email = normaliseEmail_(claims.email);
+  const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+  const staffSheet = spreadsheet.getSheetByName(CONFIG.STAFF_TAB);
+  const members = staffSheet ? getRowsAsObjects_(staffSheet) : [];
+  return decideAccess_(members, email, CONFIG.OWNER_EMAIL, Boolean(staffSheet));
+}
+
+/**
+ * Asks Google to check a sign-in token. Google confirms the signature and the
+ * expiry time itself, and sends back what is inside the token (its "claims").
+ * Returns null when Google says the token is not valid.
+ *
+ * Apps Script has no way to check Google's signature on its own, which is
+ * why we ask Google. This is one extra web call per request.
+ */
+function fetchTokenInfo_(idToken) {
+  const response = UrlFetchApp.fetch(TOKENINFO_URL + "?id_token=" + encodeURIComponent(idToken), {
+    muteHttpExceptions: true, // a 400 "invalid token" answer is returned, not thrown
+  });
+  if (response.getResponseCode() !== 200) return null;
+  try {
+    return JSON.parse(response.getContentText());
+  } catch (err) {
+    return null;
+  }
+}
+
+/**
+ * Checks the claims Google sent back. Returns "" when they are fine, or a
+ * short reason a person can read when they are not.
+ *
+ * Kept separate from fetchTokenInfo_ so the offline tests can feed it any
+ * claims and any "now" without calling Google.
+ *
+ * @param {Object|null} claims   What Google sent back, or null.
+ * @param {string} clientId      Our client ID; the token must be made for it.
+ * @param {number} nowSeconds    The current time in seconds since 1 Jan 1970.
+ */
+function findTokenProblem_(claims, clientId, nowSeconds) {
+  if (!claims) return "Google did not accept the token";
+  // aud ("audience") is the app the token was made for. Without this check, a
+  // token someone handed to ANY other website could be replayed here.
+  if (claims.aud !== clientId) return "the token was made for a different app";
+  if (GOOGLE_ISSUERS.indexOf(claims.iss) === -1) return "the token was not issued by Google";
+  if (isBlank_(claims.email)) return "the token has no email address";
+  // Google sends these two values as text, so compare them as text/numbers.
+  if (String(claims.email_verified) !== "true") return "Google has not verified this email";
+  if (!(Number(claims.exp) > nowSeconds)) return "the sign-in has expired";
+  return "";
+}
+
+/**
+ * Looks an email up in the Staff tab rows and decides. Touches no Google
+ * service, so the offline tests can run it with made-up rows.
+ *
+ * The rules:
+ *  - Exactly one row for the email, with active "yes" and role "admin" or
+ *    "staff": allowed.
+ *  - The email appears on more than one row: refused, because two rows can
+ *    disagree (one active, one not) and we will not guess which one is right.
+ *  - The owner's email is allowed even with no usable row (the lock-out
+ *    safety net described at CONFIG.OWNER_EMAIL).
+ *
+ * @param {Object[]} members     Staff tab rows as objects.
+ * @param {string} email         The signed-in email, already lower case.
+ * @param {string} ownerEmail    CONFIG.OWNER_EMAIL.
+ * @param {boolean} staffTabFound  False when the Staff tab does not exist.
+ */
+function decideAccess_(members, email, ownerEmail, staffTabFound) {
+  const rows = members.filter(function (m) {
+    return normaliseEmail_(m.email) === email;
+  });
+  const isOwner = email === normaliseEmail_(ownerEmail);
+
+  if (rows.length === 1) {
+    const row = rows[0];
+    const role = cleanText_(row.role).toLowerCase();
+    const active = cleanText_(row.active).toLowerCase() === "yes";
+    if (active && STAFF_ROLES.indexOf(role) !== -1) {
+      return { ok: true, email: email, role: role, via: "staff_tab" };
+    }
+  }
+  if (isOwner) {
+    return { ok: true, email: email, role: "admin", via: "owner" };
+  }
+
+  let reason;
+  if (!staffTabFound) {
+    reason = "the Staff tab has not been set up yet";
+  } else if (rows.length === 0) {
+    reason = "it is not on the Staff list";
+  } else if (rows.length > 1) {
+    reason = "it is on the Staff list more than once, so an admin needs to remove the extra rows";
+  } else if (cleanText_(rows[0].active).toLowerCase() !== "yes") {
+    reason = "it is marked as not active on the Staff list";
+  } else {
+    reason = 'its role on the Staff list is not "admin" or "staff"';
+  }
+  const refused = refusal_(
+    "not_allowed",
+    "The Google account " + email + " cannot use this tracker: " + reason + "."
+  );
+  refused.email = email;
+  return refused;
+}
+
+/**
+ * Writes a refused request to the Audit Log, as action "denied".
+ *
+ * Only called when Google confirmed who the person is. Requests with no token
+ * or a fake one are refused without a log row, because anyone on the internet
+ * can send those and could fill the Sheet with junk rows.
+ *
+ * A failure to write the log row never changes the answer: the request is
+ * still refused.
+ */
+function recordDenied_(email, action, reason) {
+  try {
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+      timestamp: new Date().toISOString(),
+      user_email: email,
+      action: "denied",
+      patient_id: "",
+      tab_affected: "",
+      details: (cleanText_(action) || "no action") + " refused: " + reason,
+    });
+  } catch (err) {
+    Logger.log("Could not write the denied entry to the Audit Log: " + err);
+  }
+}
+
+/** A refusal answer: { ok: false, code, error }. */
+function refusal_(code, error) {
+  return { ok: false, code: code, error: error };
+}
+
+/** Lower case, no spaces at the ends, so "Name@Example.com " matches "name@example.com". */
+function normaliseEmail_(value) {
+  return cleanText_(value).toLowerCase();
+}
+
+// ---------------------------------------------------------------------------
+// 5. Web entry points
 // ---------------------------------------------------------------------------
 /**
  * Google calls this automatically when someone sends an HTTP POST to the
- * deployed web app URL. The body must be JSON, for example:
- *   {"full_name":"Test Person","primary_phone":"0820000000"}
+ * deployed web app URL. Every request from the dashboard page comes in here.
+ * The body is JSON text, for example:
+ *   {"action":"getDashboard","id_token":"eyJhbGciOi..."}
+ *   {"action":"addPatient","id_token":"eyJhbGciOi...",
+ *    "patient":{"full_name":"Test Person","primary_phone":"0820000000"}}
+ *
+ * Why POST for reading too: the token must travel with the request. In a GET
+ * it would sit in the web address, and web addresses end up in server logs
+ * and browser history. A custom header would trigger the browser's CORS
+ * "may I?" check (a preflight), which Apps Script can't answer. A POST body
+ * sent as plain text avoids both.
  */
 function doPost(e) {
-  let result;
-  try {
-    const body = e && e.postData ? e.postData.contents : "";
-    if (!body) {
-      result = { ok: false, error: "Empty request body. Send the patient as JSON." };
-    } else {
-      result = addPatient(JSON.parse(body));
-    }
-  } catch (err) {
-    // JSON.parse throws when the body is not valid JSON.
-    result = { ok: false, error: "Request body is not valid JSON: " + err.message };
+  const body = e && e.postData ? e.postData.contents : "";
+  if (!body) {
+    return jsonOutput_(refusal_("bad_request", "Empty request body. Send JSON."));
   }
-  return jsonOutput_(result);
+  return jsonOutput_(handleRequest_(body));
 }
 
 /**
- * Google calls this automatically when someone opens the web app URL in a
- * browser, or sends it an HTTP GET (for example a fetch() from the dashboard
- * page). It returns the dashboard numbers as JSON. It takes no parameters.
- *
- * Browser note: the dashboard page will live on github.io, a different
- * website from script.google.com. Browsers only let a page read an answer
- * from another website if that website says so (this rule is called CORS).
- * Apps Script can't add that permission itself, but Google's own servers add
- * it to web app answers when access is set to "Anyone". The page must make a
- * plain GET with no extra headers, which is what fetch(url) does by default.
+ * Checks who is asking, then does what they asked. Kept apart from doPost so
+ * the offline tests can call it with a plain text body.
+ */
+function handleRequest_(body) {
+  let request;
+  try {
+    request = JSON.parse(body);
+  } catch (err) {
+    return refusal_("bad_request", "Request body is not valid JSON: " + err.message);
+  }
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    return refusal_("bad_request", "Request body must be a JSON object.");
+  }
+
+  try {
+    const access = checkAccess_(request.id_token);
+    if (!access.ok) {
+      if (access.email) recordDenied_(access.email, request.action, access.error);
+      return access;
+    }
+
+    if (request.action === "getDashboard") {
+      const data = getDashboardData();
+      if (data.ok) data.signed_in_as = access.email;
+      return data;
+    }
+    if (request.action === "addPatient") {
+      return addPatient(request.patient, access.email);
+    }
+    return refusal_("bad_request", 'Unknown action. Use "getDashboard" or "addPatient".');
+  } catch (err) {
+    // For example Google's token service or the Sheet could not be reached.
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Google calls this when someone opens the web app URL in a browser (an HTTP
+ * GET). A browser address carries no sign-in token, so this always refuses
+ * and shows no patient data. Seeing this refusal is how you check the
+ * lock-down is live.
  */
 function doGet() {
-  return jsonOutput_(getDashboardData());
+  return jsonOutput_(
+    refusal_(
+      "use_post",
+      "This address only answers signed-in requests. Open the tracker's dashboard page and sign in with Google."
+    )
+  );
 }
 
 // ---------------------------------------------------------------------------
-// 5. Editor tests
+// 6. Editor tests
 // ---------------------------------------------------------------------------
+/**
+ * Run this ONCE from the Apps Script editor, BEFORE deploying the sign-in
+ * version of the web app. It is safe to run again: it never adds the owner
+ * twice and never changes rows that are already there.
+ *
+ * It does three things:
+ *  1. Creates the Staff tab with its six column headers, if it is missing.
+ *  2. Adds the owner (CONFIG.OWNER_EMAIL) as an active admin, if their email
+ *     is not on the tab yet.
+ *  3. Prints what it did in the Execution log.
+ *
+ * Even without this row the owner can still get in (see CONFIG.OWNER_EMAIL),
+ * but the row makes the Staff tab a true list of everyone with access.
+ */
+function setupStaffTab() {
+  const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+  const result = ensureStaffTab_(
+    spreadsheet,
+    Session.getEffectiveUser().getEmail(),
+    new Date().toISOString()
+  );
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+/**
+ * The work behind setupStaffTab(), with "who" and "when" passed in so the
+ * offline tests can check exactly what is written.
+ */
+function ensureStaffTab_(spreadsheet, addedBy, now) {
+  let sheet = spreadsheet.getSheetByName(CONFIG.STAFF_TAB);
+  const createdTab = !sheet;
+  if (createdTab) {
+    sheet = spreadsheet.insertSheet(CONFIG.STAFF_TAB);
+    // Same look as the other tabs: bold grey header row that stays on screen.
+    sheet
+      .getRange(1, 1, 1, STAFF_HEADERS.length)
+      .setValues([STAFF_HEADERS])
+      .setFontWeight("bold")
+      .setBackground("#d9d9d9");
+    sheet.setFrozenRows(1);
+  }
+
+  const headers = getHeaders_(sheet);
+  const missingHeaders = STAFF_HEADERS.filter(function (h) {
+    return headers.indexOf(h) === -1;
+  });
+  if (missingHeaders.length > 0) {
+    return {
+      ok: false,
+      error:
+        "The Staff tab is missing these column headers in row 1: " +
+        missingHeaders.join(", ") +
+        ". Fix row 1, then run setupStaffTab again.",
+    };
+  }
+
+  const owner = normaliseEmail_(CONFIG.OWNER_EMAIL);
+  const ownerRows = getRowsAsObjects_(sheet).filter(function (m) {
+    return normaliseEmail_(m.email) === owner;
+  });
+  if (ownerRows.length === 0) {
+    appendByHeaders_(sheet, {
+      email: owner,
+      full_name: CONFIG.OWNER_NAME,
+      role: "admin",
+      active: "yes",
+      added_at: now,
+      added_by: addedBy,
+    });
+  }
+
+  return {
+    ok: true,
+    created_tab: createdTab,
+    added_owner_row: ownerRows.length === 0,
+    owner_email: owner,
+    message:
+      ownerRows.length === 0
+        ? "Owner added to the Staff tab as an active admin."
+        : "Owner was already on the Staff tab, so nothing was changed.",
+  };
+}
+
+/**
+ * Run this from the Apps Script editor after setupStaffTab(), before
+ * redeploying. It prints whether the owner would be let in, and whether that
+ * is thanks to their Staff tab row or only the owner safety net. It reads
+ * only; nothing is written. It does not test Google sign-in itself (the
+ * editor has no sign-in token); the live dashboard page does that.
+ */
+function testStaffAccess() {
+  const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+  const staffSheet = spreadsheet.getSheetByName(CONFIG.STAFF_TAB);
+  const members = staffSheet ? getRowsAsObjects_(staffSheet) : [];
+  const result = decideAccess_(
+    members,
+    normaliseEmail_(CONFIG.OWNER_EMAIL),
+    CONFIG.OWNER_EMAIL,
+    Boolean(staffSheet)
+  );
+  result.client_id_set = !isBlank_(CONFIG.GOOGLE_CLIENT_ID);
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
 /**
  * Run this from the Apps Script editor (choose it in the function menu, press
  * Run). It adds one obviously fake patient and prints the result in the
@@ -328,7 +702,7 @@ function testGetDashboardData() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Private helpers
+// 7. Private helpers
 // ---------------------------------------------------------------------------
 
 /** True when a value is missing, null, or text made only of spaces. */

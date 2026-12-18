@@ -109,6 +109,27 @@ button:focus-visible {
   color: var(--colour-header-muted);
 }
 
+/* "Signed in as ..." and the Sign out button, under the clinic name. */
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin-top: 0.5rem;
+  font-size: 0.875rem;
+}
+
+@media (min-width: 40rem) {
+  .account {
+    justify-content: flex-end;
+  }
+}
+
+.account-email {
+  color: var(--colour-header-muted);
+  overflow-wrap: anywhere; /* long email addresses wrap on a phone */
+}
+
 /* ------------------------------------------------------------------ */
 /* Main content                                                        */
 /* ------------------------------------------------------------------ */
@@ -140,10 +161,6 @@ h2 {
   border-left: 6px solid var(--colour-red-bar);
 }
 
-.status-error p + p {
-  margin-top: 0.5rem;
-}
-
 .status-title {
   font-weight: 700;
 }
@@ -162,6 +179,33 @@ h2 {
 
 .button:hover {
   background: #142a39;
+}
+
+/* A smaller outlined button for the dark header. */
+.button-on-dark {
+  margin-top: 0;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.875rem;
+  background: transparent;
+  border: 1px solid var(--colour-header-text);
+}
+
+.button-on-dark:hover {
+  background: #142a39;
+}
+
+/* Space between paragraphs in the sign-in, loading and error panels. */
+.status p + p {
+  margin-top: 0.5rem;
+}
+
+.sign-in-message {
+  font-weight: 600;
+}
+
+.sign-in-button {
+  margin-top: 1rem;
+  min-height: 44px; /* room for Google's button while it loads */
 }
 
 /* ------------------------------------------------------------------ */

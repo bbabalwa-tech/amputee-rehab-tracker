@@ -1,7 +1,7 @@
 /**
  * Offline tests for the dashboard numbers in backend/Code.gs.
  *
- * Run from the repo folder:   node --test backend/tests
+ * Run from the repo folder:   npm test
  * Needs Node.js 18 or newer. No Google account or internet needed.
  */
 const test = require("node:test");
@@ -301,19 +301,21 @@ test("10. seeded Demo Clinic data on 17 Dec 2026 gives the expected numbers", ()
   );
 });
 
-test("11. doGet answers with JSON, and a missing tab gives a clear error", () => {
+test("11. the dashboard answer is JSON, and a missing tab gives a clear error", () => {
   const code = loadCode({
     now: NOW,
     tabs: { Patients: [PATIENT_HEADERS], Followups: [FOLLOWUP_HEADERS] },
   });
-  const output = code.doGet({ parameter: {} });
+  // doGet now always refuses (see auth.test.js), so wrap the data the same
+  // way handleRequest_ and doPost do.
+  const output = code.jsonOutput_(code.getDashboardData());
   assert.equal(output.mimeType, "application/json");
   const body = JSON.parse(output.getContent());
   assert.equal(body.ok, true);
   assert.equal(body.overdue_count, 0);
 
   const broken = loadCode({ now: NOW, tabs: { Patients: [PATIENT_HEADERS] } });
-  const errorBody = JSON.parse(broken.doGet({}).getContent());
+  const errorBody = JSON.parse(broken.jsonOutput_(broken.getDashboardData()).getContent());
   assert.deepEqual(errorBody, {
     ok: false,
     error: 'Tab "Followups" was not found in the spreadsheet.',
