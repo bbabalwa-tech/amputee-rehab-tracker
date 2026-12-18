@@ -5,7 +5,9 @@
  * sends their Google sign-in token to the Apps Script web app (doPost in
  * backend/Code.gs), which checks the token and the Staff tab and answers with
  * the dashboard numbers and lists. The page fills in the five tiles and the
- * "Patients needing contact" table.
+ * "Patients needing contact" table. The table lists every follow-up that is
+ * late: more than 7 days late (badge "Overdue" or "In trouble") and 1 to 7
+ * days late (badge "Recently due"). Follow-ups that are not due yet stay out.
  *
  * What the person can do on the page:
  *   - press a tile to see the patients behind that number (the detail panel)
@@ -89,6 +91,14 @@ const MONTH_NAMES = [
   "Nov",
   "Dec",
 ];
+
+// The label and colour for each status in the table. The class names match
+// the .badge-... rules in style.css.
+const STATUS_BADGES = {
+  in_trouble: { label: "In trouble", className: "badge-in-trouble" }, // dark red, more than 21 days late
+  overdue: { label: "Overdue", className: "badge-overdue" }, // red, 8 to 21 days late
+  recently_due: { label: "Recently due", className: "badge-recently-due" }, // amber, 1 to 7 days late
+};
 
 // The signed-in person's Google ID token, or null when nobody is signed in.
 let idToken = null;
@@ -303,9 +313,9 @@ function renderDashboard(data) {
   rateTile.classList.remove("tone-neutral", "tone-amber", "tone-red");
   rateTile.classList.add("tone-" + successRateTone(rate));
 
-  const rows = data.overdue_patients || [];
+  const rows = contactTableRows(data);
   fillPractitionerFilter(rows);
-  renderOverdueTable(rows);
+  renderContactTable(rows);
   applyFilters();
   if (openPanel) renderPanel(openPanel);
 
@@ -314,11 +324,31 @@ function renderDashboard(data) {
 }
 
 /**
- * Rebuilds the table body. The rows arrive already sorted by days overdue,
- * most overdue first (backend/Code.gs does the sorting), so they are shown
- * in the order received.
+ * The rows for the "Patients needing contact" table: every late follow-up,
+ * most days late first. Each row gets two fields the table reads:
+ *   days_late  how many days ago the follow-up was due
+ *   status     "in_trouble", "overdue" or "recently_due" (picks the badge)
+ *
+ * The server sends two lists, each already sorted most late first:
+ *   overdue_patients        more than 7 days late
+ *   recently_due_patients   1 to 7 days late
+ * Every overdue row is later than every recently due row, so putting the
+ * overdue list first keeps the whole table sorted. A web app deployed before
+ * the Recently due tile sends no recently_due_patients; the table then shows
+ * the overdue rows only.
  */
-function renderOverdueTable(rows) {
+function contactTableRows(data) {
+  const overdue = (data.overdue_patients || []).map((row) =>
+    Object.assign({}, row, { days_late: row.days_overdue, status: row.tier })
+  );
+  const recentlyDue = (data.recently_due_patients || []).map((row) =>
+    Object.assign({}, row, { status: "recently_due" })
+  );
+  return overdue.concat(recentlyDue);
+}
+
+/** Rebuilds the table body from contactTableRows(), in the order given. */
+function renderContactTable(rows) {
   const table = document.getElementById("overdue-table");
   const emptyMessage = document.getElementById("no-overdue-message");
   const toolbar = document.getElementById("overdue-toolbar");
@@ -350,8 +380,8 @@ function renderOverdueTable(rows) {
     tr.appendChild(makeCell("Phone", makePhoneLink(row.primary_phone)));
     tr.appendChild(makeCell("Follow-up type", formatFollowupType(row.followup_type)));
     tr.appendChild(makeCell("Scheduled date", formatDate(row.scheduled_date)));
-    tr.appendChild(makeCell("Days overdue", String(row.days_overdue), "numeric"));
-    tr.appendChild(makeCell("Tier", makeTierBadge(row.tier)));
+    tr.appendChild(makeCell("Days late", String(row.days_late), "numeric"));
+    tr.appendChild(makeCell("Status", makeStatusBadge(row.status)));
     tr.appendChild(makeCell("Assigned practitioner", row.assigned_practitioner || "Not assigned"));
     tr.appendChild(makeCell("Log a call", makeQuickActions(row, tr), "actions"));
     tbody.appendChild(tr);
@@ -775,12 +805,12 @@ function makePhoneLink(phone) {
   return link;
 }
 
-/** A coloured label: "Overdue" (red) or "In trouble" (dark red). */
-function makeTierBadge(tier) {
+/** A coloured label for a table row's status, for example "Recently due" in amber. */
+function makeStatusBadge(status) {
   const badge = document.createElement("span");
-  const inTrouble = tier === "in_trouble";
-  badge.className = "badge " + (inTrouble ? "badge-in-trouble" : "badge-overdue");
-  badge.textContent = inTrouble ? "In trouble" : "Overdue";
+  const style = STATUS_BADGES[status] || STATUS_BADGES.overdue;
+  badge.className = "badge " + style.className;
+  badge.textContent = style.label;
   return badge;
 }
 

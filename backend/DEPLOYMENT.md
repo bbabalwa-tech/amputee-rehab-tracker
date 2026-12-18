@@ -311,14 +311,18 @@ the tiles read, left to right:
 
 | Dates (2026) | Active | Due in next 7 days | Recently due | More than 7 days late | Success rate | Table rows |
 | ------------ | ------ | ------------------ | ------------ | --------------------- | ------------ | ---------- |
-| 18 to 21 Dec | 11     | 1                  | 1            | 6 (6 in trouble)      | 100%         | 6          |
-| 22 to 23 Dec | 11     | 0                  | 1            | 7 (6 in trouble)      | 100%         | 7          |
-| 24 to 28 Dec | 11     | 0                  | 1            | 7 (6 in trouble)      | No data      | 7          |
+| 18 to 21 Dec | 11     | 1                  | 1            | 6 (6 in trouble)      | 100%         | 7          |
+| 22 to 23 Dec | 11     | 0                  | 1            | 7 (6 in trouble)      | 100%         | 8          |
+| 24 to 28 Dec | 11     | 0                  | 1            | 7 (6 in trouble)      | No data      | 8          |
 
 On 18 to 21 Dec the recently due follow-up is DEMO Themba Nkosi's week 2
-call, scheduled 14 Dec. On 22 Dec it becomes more than 7 days late and moves
-into the table, and DEMO Grace Adams's week 6 call (scheduled 21 Dec) becomes
-recently due.
+call, scheduled 14 Dec. On 22 Dec it becomes more than 7 days late and its
+badge changes from **Recently due** to **Overdue**, and DEMO Grace Adams's
+week 6 call (scheduled 21 Dec) becomes recently due.
+
+Table rows are the "More than 7 days late" number plus the "Recently due"
+number, because the table lists both (since the "recently due rows" pull
+request). Before that change the table listed only the first.
 
 ### If something goes wrong
 
@@ -535,6 +539,33 @@ The dates that were converted stay as real dates, and the old version reads
 them correctly, because the dashboard has accepted real date cells since
 Session 5.
 
+## Recently due rows in the table
+
+This change is in the dashboard page only (`app.js`, `index.html`,
+`style.css`). The web app already sends the recently due list, so there is
+nothing to paste into Apps Script and nothing to redeploy. GitHub Pages
+publishes the page a minute or two after the pull request is merged.
+
+### Checking it
+
+1. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a private
+   window, press **Ctrl+Shift+R**, and sign in.
+2. The tiles are the same as before. The table now has one more row than
+   the "More than 7 days late" tile: on 18 to 21 Dec 2026, 7 rows.
+3. The last row is DEMO Themba Nkosi, Week 2, scheduled 14 Dec 2026, with an
+   amber **Recently due** badge. The column headings now read **Days late**
+   and **Status** (they were Days overdue and Tier).
+4. Type `themba` in **Search patients...**. Only his row stays.
+5. Clear the search. Press **Attempted** on Themba's row. "Did you reach
+   them?" appears with Yes, No and Partial. Press **Cancel**: the two
+   buttons come back and nothing is saved.
+6. Optional, saves a row: press **Attempted**, then **No**. The row stays
+   and a message confirms the save. This adds a Followups row and an Audit
+   Log row, and the success rate tile drops below 100% because a call that
+   did not reach him now counts. Pressing **Called ✓** instead closes his
+   follow-up: the row fades out and the Recently due tile drops from 1 to 0.
+7. Open the page on your phone: Themba's row shows the amber badge too.
+
 ## Adding and removing staff
 
 The **Staff** tab in the clinic's Sheet is the list of everyone who may use
@@ -620,7 +651,7 @@ with made-up rows. No Google account or internet is needed. They need Node.js
 npm test
 ```
 
-3. The last lines should say `# pass 61` and `# fail 0`.
+3. The last lines should say `# pass 62` and `# fail 0`.
 
 ## Security
 

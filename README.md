@@ -51,8 +51,10 @@ Built so far:
   web app, with 15 offline tests.
 - The dashboard page: five tiles (active patients, due in the next 7 days,
   recently due (1 to 7 days late), more than 7 days late, 30-day contact
-  success rate) and a table of patients needing contact, most overdue first.
-  The table lists only follow-ups more than 7 days late.
+  success rate) and a table of patients needing contact, most days late
+  first. The table lists every late follow-up: more than 7 days late (red
+  **Overdue** or dark red **In trouble** badge) and 1 to 7 days late (amber
+  **Recently due** badge). Follow-ups not due yet stay out of the table.
 - Continuous integration (CI): GitHub runs the tests, the linter and the
   formatting check on every push and every pull request.
 - Access control: Google sign-in on the dashboard, and an allow list of staff
