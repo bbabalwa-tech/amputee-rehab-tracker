@@ -7,7 +7,9 @@
     <meta name="robots" content="noindex, nofollow" />
     <title>Dashboard: Amputee Rehab Tracker</title>
     <link rel="stylesheet" href="style.css" />
-    <!-- defer: run app.js after the page below has been read. -->
+    <!-- defer: run the scripts after the page below has been read, in this order.
+         shared.js holds what this page shares with patient.html. -->
+    <script src="shared.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -39,7 +41,10 @@
         <div class="sign-in-button" id="google-sign-in-button"></div>
       </div>
 
-      <p class="status" id="loading-state" role="status">Loading...</p>
+      <div class="status status-loading" id="loading-state" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <p id="loading-message">Loading...</p>
+      </div>
 
       <div class="status status-error" id="error-state" role="alert" hidden>
         <p class="status-title">The dashboard could not load.</p>

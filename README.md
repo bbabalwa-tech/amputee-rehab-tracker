@@ -73,10 +73,15 @@ Built so far:
 - Dates stored as real dates: new rows save dates as real date cells (shown
   as dd/mm/yyyy), and two one-time functions convert the dates already in
   the Patients and Followups tabs. 58 offline tests in all.
+- The patient record page (live once the backend is redeployed): click a
+  patient's name on the dashboard to see their details, status and every
+  follow-up, newest first. Staff can edit any detail in place (with
+  dropdowns, dd/mm/yyyy dates and checks before saving) and add a
+  follow-up from the same page. Opening a record and every edit are
+  written to the Audit Log. 117 offline tests in all.
 
 Coming next:
 
-- Patient record: one patient's details and full follow-up history.
 - Follow-up form: log the full result of each call or visit (socket fit,
   pain, skin, action needed). The table buttons already log the basic call.
 - Scheduling trigger: a daily job that creates each patient's week 2, week 6,
@@ -87,12 +92,15 @@ The full V1 plan is in the
 
 ## Repository layout
 
-- `index.html`, `style.css` and `app.js` are the dashboard page. GitHub Pages
-  serves them from the root of the `main` branch. The web app address, the
-  clinic name and the Google sign-in client ID are set at the top of `app.js`.
+- `index.html` and `app.js` are the dashboard page, and `patient.html` and
+  `patient.js` are the patient record page. Both pages use `style.css` and
+  `shared.js` (sign-in, talking to the backend, messages and date
+  formatting). GitHub Pages serves them from the root of the `main` branch.
+  The web app address, the clinic name and the Google sign-in client ID are
+  set at the top of `shared.js`.
 - `/backend/` holds the Apps Script code, the offline tests (including
-  `backend/tests/page.test.js`, which tests the page's own logic in `app.js`)
-  and the step-by-step deployment guide.
+  `backend/tests/page.test.js` and `backend/tests/patient-page.test.js`,
+  which test the pages' own logic) and the step-by-step deployment guide.
 - `/.github/workflows/test.yml` is the CI workflow.
 - `package.json` pins the developer tools (ESLint and Prettier) and lists the
   commands below. `eslint.config.js` holds the ESLint settings.
@@ -121,10 +129,15 @@ The CI workflow runs the tests, the linter and the formatting check on every
 push and every pull request. A pull request should only be merged when all of
 them pass.
 
-The dashboard only works from <https://bbabalwa-tech.github.io>, because
+The pages only work from <https://bbabalwa-tech.github.io>, because
 Google sign-in only runs on the web addresses listed for the client ID in
 Google Cloud. Opening `index.html` straight from your computer shows the page,
 but the sign-in button will not work there.
+
+After signing in, the Google sign-in token is kept in the browser tab's
+session storage, so moving from the dashboard to a patient record does not
+ask again. It is removed on **Sign out**, when the tab closes, and when it
+expires (Google tokens last about an hour).
 
 ## Code style
 
@@ -140,7 +153,7 @@ npx prettier --write .
 Linting is handled by [ESLint](https://eslint.org/) 9, set up in
 `eslint.config.js`. It uses ESLint's recommended rules and tells ESLint where
 each file runs: `Code.gs` gets only the Apps Script services
-(`SpreadsheetApp`, `Session` and so on), `app.js` gets the browser, and the
+(`SpreadsheetApp`, `Session` and so on), the page scripts get the browser, and the
 tests get Node.js. `npm run lint` fails on any warning as well as any error.
 
 ## Security and POPIA notice

@@ -1,0 +1,1016 @@
+/**
+ * Amputee Rehab Tracker: patient record page
+ *
+ * Runs in the browser on patient.html, which opens when someone presses a
+ * patient's name on the dashboard. The address says which patient, for
+ * example patient.html?id=81dc9bdb-52d0-4dc2-8f4e-1c6a2b3f9e07. That id is
+ * the random patient_id from the Patients tab; it holds no personal details.
+ *
+ * The page asks the web app for that patient (the getPatient action in
+ * backend/Code.gs) and shows, from top to bottom:
+ *   summary card       name, status, phone, next of kin
+ *   patient details    every other column of the Patients tab, in groups
+ *   follow-up history  every follow-up for this patient, newest first
+ *   add a follow-up    a small form that saves through the addFollowup action
+ *
+ * Every detail except the record's own dates has an Edit button. It turns the
+ * value into a box to type in (or a dropdown, or a date field), with Save and
+ * Cancel. Save sends only that one field through the updatePatient action.
+ *
+ * What is in this file:
+ *   Settings and field list   the dropdown values, labels and layout of every field
+ *   loadPatient()             shows "loading", fetches the patient, then shows them or an error
+ *   renderPatient()           puts the summary, details and history on the page
+ *   editing a field           openEditor() shows the box, saveEdit() saves it
+ *   date fields               makeDateField(): a dd/mm/yyyy text box with a "Pick date" button
+ *   follow-up history         renderTimeline() builds the newest-first list
+ *   adding a follow-up        the form at the bottom, saveNewFollowup() saves it
+ *
+ * shared.js is loaded before this file and holds signing in, postToServer(),
+ * the loading and error panels, toasts and the date helpers.
+ *
+ * Safety notes:
+ *  - Every value from the server is put on the page with textContent, never
+ *    innerHTML, so nothing typed into the Sheet can run as code here.
+ *  - The consent document link only becomes a clickable link when it starts
+ *    with https://. Anything else (for example "javascript:...") is shown as
+ *    plain text, so a bad value in the Sheet cannot run code when clicked.
+ *  - The page title stays "Patient record", never the patient's name, so the
+ *    name is not kept in browser history or tab lists.
+ */
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 1. Settings and the list of fields
+// ---------------------------------------------------------------------------
+// The dropdown values. They MUST match PATIENT_CHOICES and FOLLOWUP_CHOICES in
+// backend/Code.gs (which match the Sheet's own dropdowns): the server refuses
+// anything else. Each entry is [value saved in the Sheet, label on screen].
+const CHOICES = {
+  gender: [
+    ["female", "Female"],
+    ["male", "Male"],
+    ["other", "Other"],
+    ["prefer not to say", "Prefer not to say"],
+  ],
+  amputation_level: [
+    ["transtibial", "Transtibial (below knee)"],
+    ["transfemoral", "Transfemoral (above knee)"],
+    ["bilateral", "Bilateral (both legs)"],
+    ["upper limb", "Upper limb"],
+    ["other", "Other"],
+  ],
+  amputation_cause: [
+    ["diabetes", "Diabetes"],
+    ["trauma", "Trauma"],
+    ["vascular", "Vascular"],
+    ["congenital", "Congenital"],
+    ["infection", "Infection"],
+    ["cancer", "Cancer"],
+    ["other", "Other"],
+  ],
+  consent_signed: [
+    ["yes", "Yes"],
+    ["no", "No"],
+  ],
+  status: [
+    ["active", "Active"],
+    ["inactive", "Inactive"],
+    ["lost_to_follow_up", "Lost to follow-up"],
+    ["deceased", "Deceased"],
+  ],
+  followup_type: [
+    ["week_2", "Week 2"],
+    ["week_6", "Week 6"],
+    ["month_3", "Month 3"],
+    ["month_6", "Month 6"],
+    ["year_1", "Year 1"],
+    ["ad_hoc", "Ad hoc"],
+  ],
+  contact_successful: [
+    ["yes", "Reached"],
+    ["partial", "Partly reached"],
+    ["no", "No answer"],
+  ],
+  contact_method: [
+    ["phone", "Phone"],
+    ["sms", "SMS"],
+    ["home_visit", "Home visit"],
+    ["clinic_visit", "Clinic visit"],
+    ["next_of_kin", "Through next of kin"],
+  ],
+  yes_no_unknown: [
+    ["yes", "Yes"],
+    ["no", "No"],
+    ["unknown", "Unknown"],
+  ],
+  action_needed: [
+    ["none", "None"],
+    ["book_fitting_adjustment", "Book a fitting adjustment"],
+    ["book_repair", "Book a repair"],
+    ["home_visit", "Home visit"],
+    ["escalate_clinical", "Escalate to clinician"],
+  ],
+};
+
+// Every Patients tab column the page shows. type decides how the value is
+// shown and which kind of box Edit opens:
+//   text, phone, number (km), url, date (a calendar day), choice (a dropdown),
+//   timestamp and readonly (filled in by the server, no Edit button).
+// required fields cannot be emptied (the server checks this too).
+const FIELDS = {
+  full_name: { label: "Full name", type: "text", required: true },
+  status: { label: "Status", type: "choice", required: true },
+  primary_phone: { label: "Primary phone", type: "phone", required: true },
+  next_of_kin_name: { label: "Next of kin", type: "text" },
+  next_of_kin_phone: { label: "Next of kin phone", type: "phone" },
+  date_of_birth: { label: "Date of birth", type: "date" },
+  gender: { label: "Gender", type: "choice" },
+  alternate_phone: { label: "Alternate phone", type: "phone" },
+  physical_address: { label: "Physical address", type: "text" },
+  nearest_clinic: { label: "Nearest clinic", type: "text" },
+  distance_to_clinic_km: { label: "Distance to clinic", type: "number" },
+  assigned_practitioner: { label: "Assigned practitioner", type: "text" },
+  amputation_date: { label: "Amputation date", type: "date" },
+  amputation_level: { label: "Amputation level", type: "choice" },
+  amputation_cause: { label: "Amputation cause", type: "choice" },
+  assessment_date: { label: "Assessment date", type: "date" },
+  fitting_date: { label: "Fitting date", type: "date" },
+  consent_signed: { label: "Consent signed", type: "choice" },
+  consent_signed_date: { label: "Consent signed on", type: "date" },
+  consent_document_link: { label: "Consent document", type: "url" },
+  created_at: { label: "Added on", type: "timestamp" },
+  created_by: { label: "Added by", type: "readonly" },
+  updated_at: { label: "Last changed", type: "timestamp" },
+  patient_id: { label: "Record ID", type: "readonly" },
+};
+
+// The fields under the name on the summary card.
+const SUMMARY_CONTACT_FIELDS = ["primary_phone", "next_of_kin_name", "next_of_kin_phone"];
+
+// The patient details section, in groups. Together with the summary card
+// (name, status, phone and next of kin) this shows all 24 columns.
+const DETAIL_GROUPS = [
+  {
+    title: "Personal",
+    fields: ["date_of_birth", "gender", "alternate_phone", "physical_address"],
+  },
+  { title: "Care", fields: ["nearest_clinic", "distance_to_clinic_km", "assigned_practitioner"] },
+  {
+    title: "Amputation and fitting",
+    fields: [
+      "amputation_date",
+      "amputation_level",
+      "amputation_cause",
+      "assessment_date",
+      "fitting_date",
+    ],
+  },
+  { title: "Consent", fields: ["consent_signed", "consent_signed_date", "consent_document_link"] },
+  { title: "Record", fields: ["created_at", "created_by", "updated_at", "patient_id"] },
+];
+
+// The coloured badge for each patient status. The class names match the
+// .badge-... rules in style.css.
+const PATIENT_STATUS_BADGES = {
+  active: { label: "Active", className: "badge-active" },
+  inactive: { label: "Inactive", className: "badge-inactive" },
+  lost_to_follow_up: { label: "Lost to follow-up", className: "badge-lost" },
+  deceased: { label: "Deceased", className: "badge-deceased" },
+};
+
+// The badge for each follow-up in the history, by how the contact went.
+const CONTACT_BADGES = {
+  yes: { label: "Reached", className: "badge-reached" },
+  partial: { label: "Partly reached", className: "badge-recently-due" },
+  no: { label: "No answer", className: "badge-overdue" },
+  planned: { label: "Planned", className: "badge-due-soon" },
+};
+
+// How long a newly added follow-up stays highlighted in the history.
+const NEW_ITEM_HIGHLIGHT_MS = 2500;
+
+// The patient being shown, as getPatient sent it (with its "followups"
+// list), or null when nothing is loaded.
+let patient = null;
+
+// The id from the page address, or "" when there is none.
+const patientId = readPatientId();
+
+// The field being edited, or null. Only one at a time. Its fields:
+//   field     the column name, for example "date_of_birth"
+//   element   the editor's own box
+//   read()    returns { value } or { error } from what was typed
+//   saving    true while the change is being sent
+let editing = null;
+
+// True while a new follow-up is being sent, so a second press does nothing.
+let addingFollowup = false;
+
+// The box each field is drawn in, by column name, for example
+// fieldContainers.get("date_of_birth"). Filled by renderPatient().
+const fieldContainers = new Map();
+
+// The form's scheduled date field (see makeDateField). Set at start up.
+let scheduledDateField = null;
+
+// ---------------------------------------------------------------------------
+// 2. Start up
+// ---------------------------------------------------------------------------
+setUpFollowupForm();
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && editing && !editing.saving) closeEditor(true);
+});
+startPage({ viewId: "patient-record", load: loadPatient, clear: clearPatient });
+
+/** The patient_id from the address (?id=...), trimmed, or "". */
+function readPatientId() {
+  try {
+    return (new URLSearchParams(window.location.search).get("id") || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Load and show the patient
+// ---------------------------------------------------------------------------
+async function loadPatient() {
+  if (!patientId) {
+    showError("No patient was chosen. Go back to the dashboard and press a patient's name.", false);
+    return;
+  }
+  showLoading("Loading the patient's record...");
+  try {
+    const data = await postToServer({ action: "getPatient", patient_id: patientId });
+    renderPatient(data.patient);
+    showAccount(data.signed_in_as);
+    showState("ready");
+  } catch (err) {
+    if (err.code === "not_found") {
+      showError(
+        "This patient is not on the Patients tab. They may have been removed. Go back to " +
+          "the dashboard and choose them again.",
+        false
+      );
+    } else {
+      showLoadError(err);
+    }
+  }
+}
+
+/** Removes every patient detail from the page (startPage calls this on sign out). */
+function clearPatient() {
+  patient = null;
+  editing = null;
+  document.getElementById("patient-name").textContent = "";
+  fieldContainers.forEach((container, field) => {
+    if (field === "full_name") {
+      const button = container.querySelector(".edit-button");
+      if (button) button.remove();
+    } else {
+      container.replaceChildren();
+    }
+  });
+  fieldContainers.clear();
+  document.getElementById("summary-contacts").replaceChildren();
+  document.getElementById("details-grid").replaceChildren();
+  document.getElementById("timeline").replaceChildren();
+  resetFollowupForm();
+  document.getElementById("last-updated").textContent = "Not loaded yet";
+}
+
+/** Puts one patient's summary, details and history on the page. */
+function renderPatient(data) {
+  patient = data;
+  patient.followups = data.followups || [];
+  editing = null;
+
+  // The summary card: the name (the page's heading), the status badge, and
+  // who to phone.
+  fieldContainers.clear();
+  fieldContainers.set("full_name", document.getElementById("summary-name"));
+  fieldContainers.set("status", document.getElementById("summary-status"));
+  const contacts = document.getElementById("summary-contacts");
+  contacts.replaceChildren();
+  SUMMARY_CONTACT_FIELDS.forEach((field) => {
+    const container = document.createElement("div");
+    container.className = "field";
+    container.dataset.field = field;
+    contacts.appendChild(container);
+    fieldContainers.set(field, container);
+  });
+
+  const grid = document.getElementById("details-grid");
+  grid.replaceChildren();
+  DETAIL_GROUPS.forEach((group) => {
+    const section = document.createElement("section");
+    section.className = "detail-group";
+    const heading = document.createElement("h3");
+    heading.className = "detail-group-title";
+    heading.textContent = group.title;
+    const list = document.createElement("dl");
+    list.className = "field-list";
+    group.fields.forEach((field) => {
+      const container = document.createElement("div");
+      container.className = "field";
+      container.dataset.field = field;
+      list.appendChild(container);
+      fieldContainers.set(field, container);
+    });
+    section.append(heading, list);
+    grid.appendChild(section);
+  });
+
+  renderAllFields();
+  renderTimeline();
+  document.getElementById("last-updated").textContent = "Loaded: " + formatTimestamp(new Date());
+}
+
+/** Draws every field into its box: after loading, and again after a save. */
+function renderAllFields() {
+  fieldContainers.forEach((container, field) => {
+    if (field === "full_name") {
+      // The name is the page's heading. It stays the heading while it is
+      // being edited; the editor opens just under it.
+      document.getElementById("patient-name").textContent = patient.full_name;
+      const old = container.querySelector(".edit-button");
+      if (old) old.remove();
+      container.appendChild(makeEditButton("full_name", "Edit name"));
+    } else if (field === "status") {
+      container.replaceChildren(
+        makePatientStatusBadge(patient.status),
+        makeEditButton("status", "Change status")
+      );
+    } else {
+      renderField(container, field);
+    }
+  });
+}
+
+/**
+ * Draws one field as a label and its value, plus an Edit button for the
+ * fields staff may change. container is the field's box (a .field div).
+ */
+function renderField(container, field) {
+  const info = FIELDS[field];
+  const label = document.createElement("dt");
+  label.className = "field-label";
+  label.textContent = info.label;
+  const value = document.createElement("dd");
+  value.className = "field-body";
+  const shown = document.createElement("span");
+  shown.className = "field-value";
+  shown.appendChild(displayValue(field, patient[field]));
+  value.appendChild(shown);
+  if (isEditable(field)) value.appendChild(makeEditButton(field));
+  container.replaceChildren(label, value);
+}
+
+/** True for the fields staff may change (not the ones the server fills in). */
+function isEditable(field) {
+  const type = FIELDS[field].type;
+  return type !== "timestamp" && type !== "readonly";
+}
+
+/** A field's value as it is shown on the page, as an element or text node. */
+function displayValue(field, raw) {
+  const type = FIELDS[field].type;
+  const blank = raw === "" || raw === null || raw === undefined;
+  if (blank) {
+    const empty = document.createElement("span");
+    empty.className = "not-recorded";
+    empty.textContent = "Not recorded";
+    return empty;
+  }
+  const text = String(raw);
+  if (type === "phone") return makePhoneLink(text);
+  if (type === "date") return document.createTextNode(formatDate(text));
+  if (type === "timestamp") {
+    const moment = new Date(text);
+    return document.createTextNode(isNaN(moment.getTime()) ? text : formatTimestamp(moment));
+  }
+  if (type === "number") return document.createTextNode(text + " km");
+  if (type === "choice") return document.createTextNode(choiceLabel(field, text));
+  if (type === "url" && /^https:\/\//i.test(text)) {
+    const link = document.createElement("a");
+    link.href = text;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer"; // the opened page cannot reach back into this one
+    link.textContent = "Open document";
+    return link;
+  }
+  return document.createTextNode(text);
+}
+
+/** The label for a dropdown value, or the value itself if it is not on the list. */
+function choiceLabel(field, value) {
+  const match = (CHOICES[field] || []).find((choice) => choice[0] === value);
+  return match ? match[1] : value;
+}
+
+/** The coloured badge beside the name, for example "Active" in green. */
+function makePatientStatusBadge(status) {
+  const badge = document.createElement("span");
+  const style = PATIENT_STATUS_BADGES[status] || {
+    label: status || "No status",
+    className: "badge-inactive",
+  };
+  badge.className = "badge badge-large " + style.className;
+  badge.textContent = style.label;
+  // Screen readers read "Status: Active", not just "Active".
+  badge.setAttribute("role", "img");
+  badge.setAttribute("aria-label", "Status: " + style.label);
+  return badge;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Editing one field
+// ---------------------------------------------------------------------------
+// Edit swaps the value for a box, with Save and Cancel under it:
+//
+//   Date of birth   [02/04/1961] [Pick date]
+//                   [Save] [Cancel]
+//
+// Save (or Enter) checks what was typed, then sends only that field. Cancel
+// (or Escape) puts the value back. Keyboard focus goes into the box when it
+// opens, and back to the Edit button when it closes.
+
+/**
+ * The Edit button for one field. Its spoken name says which field, for
+ * example "Edit date of birth". label replaces the visible "Edit" (and then
+ * is the spoken name too), for example "Change status".
+ */
+function makeEditButton(field, label) {
+  const button = makeActionButton(label || "Edit", "edit-button");
+  button.setAttribute("aria-label", label || "Edit " + FIELDS[field].label.toLowerCase());
+  button.addEventListener("click", () => openEditor(field));
+  return button;
+}
+
+/** Opens the editor for one field, closing any other one first. */
+function openEditor(field) {
+  if (editing && editing.saving) return;
+  closeEditor(false);
+  const container = fieldContainers.get(field);
+
+  const info = FIELDS[field];
+  const editor = document.createElement("div");
+  editor.className = "field-editor";
+  editor.setAttribute("role", "group");
+  editor.setAttribute("aria-label", "Edit " + info.label.toLowerCase());
+
+  const inputId = "edit-" + field;
+  const errorId = inputId + "-error";
+  const label = document.createElement("label");
+  label.className = "field-editor-label";
+  label.htmlFor = inputId;
+  label.textContent = info.label;
+
+  const control = makeEditorControl(field, inputId, errorId);
+  const error = document.createElement("p");
+  error.className = "field-error";
+  error.id = errorId;
+  error.hidden = true;
+
+  const save = makeActionButton("Save", "editor-save button-primary");
+  const cancel = makeActionButton("Cancel", "editor-cancel");
+  const buttons = document.createElement("div");
+  buttons.className = "editor-buttons";
+  buttons.append(save, cancel);
+  save.addEventListener("click", () => saveEdit());
+  cancel.addEventListener("click", () => closeEditor(true));
+
+  editor.append(label, control.element, error, buttons);
+  editor.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target === control.input && !event.repeat) {
+      event.preventDefault();
+      saveEdit();
+    }
+  });
+
+  // Most fields hide their value while the editor is open. The name and
+  // status have no .field-body, so their heading and badge stay in view.
+  const body = container.querySelector(".field-body");
+  if (body) body.hidden = true;
+  container.appendChild(editor);
+  container.classList.add("is-editing");
+  editing = { field, container, element: editor, control, error, save, cancel, saving: false };
+  control.input.focus();
+}
+
+/**
+ * Builds the box for one field, filled with its current value. Returns
+ * { element, input, read } where read() gives { value } (what to send) or
+ * { error } (a message to show under the box).
+ */
+function makeEditorControl(field, inputId, errorId) {
+  const info = FIELDS[field];
+  const current = patient[field] === undefined || patient[field] === null ? "" : patient[field];
+
+  if (info.type === "date") {
+    const dateField = makeDateField(inputId, errorId, String(current));
+    return { element: dateField.element, input: dateField.input, read: dateField.read };
+  }
+
+  if (info.type === "choice") {
+    const select = document.createElement("select");
+    select.className = "input";
+    select.id = inputId;
+    select.setAttribute("aria-describedby", errorId);
+    fillSelect(select, CHOICES[field], info.required ? null : "Not recorded");
+    select.value = String(current);
+    return { element: select, input: select, read: () => ({ value: select.value }) };
+  }
+
+  const input = document.createElement("input");
+  input.className = "input";
+  input.id = inputId;
+  input.setAttribute("aria-describedby", errorId);
+  input.autocomplete = "off";
+  input.value = String(current);
+  if (info.type === "phone") {
+    // A text box, not a number box, so a leading 0 is never dropped.
+    input.type = "tel";
+    input.inputMode = "tel";
+  } else if (info.type === "number") {
+    input.type = "text";
+    input.inputMode = "decimal";
+  } else if (info.type === "url") {
+    input.type = "url";
+    input.placeholder = "https://";
+  } else {
+    input.type = "text";
+    input.maxLength = 200;
+  }
+  return { element: input, input, read: () => checkTyped(field, input.value) };
+}
+
+/**
+ * Checks what was typed into a text, phone, number or link box. Returns
+ * { value } or { error }. The server checks again; these checks just give a
+ * clear message before anything is sent.
+ */
+function checkTyped(field, typed) {
+  const info = FIELDS[field];
+  const value = typed.trim();
+  if (value === "") {
+    return info.required ? { error: info.label + " cannot be left empty." } : { value: "" };
+  }
+  if (info.type === "phone") {
+    // Digits and spaces, optionally starting with +, at least 9 digits.
+    const digits = value.replace(/\D/g, "");
+    if (!/^\+?[\d ]+$/.test(value) || digits.length < 9 || digits.length > 15) {
+      return { error: "Type a phone number of 9 to 15 digits, for example 082 123 4567." };
+    }
+  }
+  if (info.type === "number") {
+    const km = Number(value.replace(",", "."));
+    if (!isFinite(km) || km <= 0) {
+      return { error: "Type the distance in kilometres, above 0, for example 12.5." };
+    }
+    return { value: km };
+  }
+  if (info.type === "url" && !/^https:\/\/\S+$/i.test(value)) {
+    return { error: "Paste the full link, starting with https://" };
+  }
+  return { value };
+}
+
+/** Closes the editor without saving. With returnFocus, focus goes back to its Edit button. */
+function closeEditor(returnFocus) {
+  if (!editing) return;
+  const { field, container, element } = editing;
+  editing = null;
+  element.remove();
+  container.classList.remove("is-editing");
+  const body = container.querySelector(".field-body");
+  if (body) body.hidden = false;
+  if (returnFocus) focusEditButton(field);
+}
+
+/** Puts keyboard focus on a field's Edit button, wherever it is now. */
+function focusEditButton(field) {
+  const container = fieldContainers.get(field);
+  const button = container && container.querySelector(".edit-button");
+  if (button) button.focus();
+}
+
+/**
+ * Saves the open editor's field through the updatePatient action. While it
+ * is sending, Save and Cancel are disabled and Save shows a spinner. If it
+ * fails, the reason shows under the box and the box stays open with what
+ * was typed, so the person can fix it and press Save again.
+ */
+async function saveEdit() {
+  const state = editing;
+  if (!state || state.saving) return;
+  const { field, control } = state;
+  const result = control.read();
+  if (result.error) {
+    showFieldError(state, result.error);
+    return;
+  }
+  showFieldError(state, "");
+
+  state.saving = true;
+  setBusy([state.save, state.cancel], state.save, true);
+  const changes = {};
+  changes[field] = result.value;
+  let answer;
+  try {
+    answer = await postToServer({
+      action: "updatePatient",
+      patient_id: patient.patient_id,
+      changes,
+    });
+  } catch (err) {
+    state.saving = false;
+    setBusy([state.save, state.cancel], state.save, false);
+    if (err.code === "auth_required" || err.code === "not_allowed") {
+      showLoadError(err);
+      return;
+    }
+    showFieldError(state, err.serverMessage || err.message);
+    showToast("Not saved: " + (err.serverMessage || err.message), "error");
+    control.input.focus();
+    return;
+  }
+
+  state.saving = false;
+  editing = null;
+  const label = FIELDS[field].label;
+  if (answer.changed_fields && answer.changed_fields.length === 0) {
+    showToast("Nothing changed: " + label + " already had that value.", "success");
+  } else {
+    showToast("Saved: " + label + ".", "success");
+  }
+  // Show what the server now holds, including the new "Last changed" time.
+  const followups = patient.followups;
+  patient = Object.assign({}, patient, answer.patient, { followups });
+  renderAllFields();
+  focusEditButton(field);
+}
+
+/** Shows a message under the editor's box, or hides it for "". */
+function showFieldError(state, message) {
+  state.error.textContent = message;
+  state.error.hidden = !message;
+  if (message) {
+    state.control.input.setAttribute("aria-invalid", "true");
+  } else {
+    state.control.input.removeAttribute("aria-invalid");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Date fields: dd/mm/yyyy, typed or picked
+// ---------------------------------------------------------------------------
+// A browser's own date box shows dates in the computer's own order, which on
+// many South African computers is yyyy/mm/dd. So the page uses a plain text
+// box that always reads dd/mm/yyyy, with a "Pick date" button that opens the
+// browser's calendar. Picking a day fills the text box. The value sent to
+// the server is always YYYY-MM-DD.
+
+/**
+ * Builds a date field: a dd/mm/yyyy text box, a "Pick date" button and the
+ * browser's calendar, hidden behind the button. Returns
+ * { element, input, set(iso), read() } where read() gives
+ * { value: "YYYY-MM-DD" or "" } or { error }.
+ */
+function makeDateField(inputId, errorId, isoValue) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "date-field";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "input date-text";
+  input.id = inputId;
+  input.inputMode = "numeric";
+  input.placeholder = "dd/mm/yyyy";
+  input.autocomplete = "off";
+  input.setAttribute("aria-describedby", errorId);
+  const pick = makeActionButton("Pick date", "date-pick-button");
+  pick.setAttribute("aria-label", "Pick date from a calendar");
+  // The calendar box is not for typing or tabbing to: the text box is.
+  const native = document.createElement("input");
+  native.type = "date";
+  native.className = "date-native";
+  native.tabIndex = -1;
+  native.setAttribute("aria-hidden", "true");
+  wrapper.append(input, pick, native);
+
+  pick.addEventListener("click", () => {
+    native.value = parseDayMonthYear(input.value) || todayInSouthAfrica();
+    // showPicker() opens the browser's calendar. Older browsers lack it, so
+    // the text box is then the way in.
+    if (typeof native.showPicker === "function") {
+      try {
+        native.showPicker();
+        return;
+      } catch {
+        // Falls through to the text box.
+      }
+    }
+    input.focus();
+  });
+  native.addEventListener("change", () => {
+    if (native.value) input.value = isoToDayMonthYear(native.value);
+    input.focus();
+  });
+
+  const field = {
+    element: wrapper,
+    input,
+    set: (iso) => {
+      input.value = iso ? isoToDayMonthYear(iso) : "";
+    },
+    read: () => {
+      const typed = input.value.trim();
+      if (typed === "") return { value: "" };
+      const iso = parseDayMonthYear(typed);
+      if (!iso) return { error: "Type the date as dd/mm/yyyy, for example 18/12/2026." };
+      return { value: iso };
+    },
+  };
+  field.set(isoValue);
+  return field;
+}
+
+/** "2026-12-18" becomes "18/12/2026". */
+function isoToDayMonthYear(iso) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  return match ? match[3] + "/" + match[2] + "/" + match[1] : "";
+}
+
+/**
+ * "18/12/2026" (or 18-12-2026, 18.12.2026, 8/1/2026) becomes "2026-12-18".
+ * Returns "" for anything that is not a real calendar day, for example
+ * 31/02/2026, so a typing mistake is caught here and not saved.
+ */
+function parseDayMonthYear(text) {
+  const match = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(String(text).trim());
+  if (!match) return "";
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return "";
+  }
+  return year + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+}
+
+// ---------------------------------------------------------------------------
+// 6. Follow-up history
+// ---------------------------------------------------------------------------
+/** Rebuilds the history list, newest scheduled date first. */
+function renderTimeline(newFollowupId) {
+  const list = document.getElementById("timeline");
+  list.replaceChildren();
+  const followups = patient.followups;
+  document.getElementById("no-followups-message").hidden = followups.length > 0;
+  list.hidden = followups.length === 0;
+  followups.forEach((followup) => {
+    const item = makeTimelineItem(followup);
+    if (newFollowupId && followup.followup_id === newFollowupId) {
+      item.classList.add("is-new");
+      setTimeout(() => item.classList.remove("is-new"), NEW_ITEM_HIGHLIGHT_MS);
+    }
+    list.appendChild(item);
+  });
+}
+
+/** One follow-up in the history: date, type and result, then the details of the contact. */
+function makeTimelineItem(followup) {
+  const item = document.createElement("li");
+  item.className = "timeline-item";
+
+  const top = document.createElement("div");
+  top.className = "timeline-top";
+  const when = document.createElement("p");
+  when.className = "timeline-date";
+  when.textContent = formatDate(followup.scheduled_date) || "No date";
+  const type = document.createElement("p");
+  type.className = "timeline-type";
+  type.textContent = choiceLabel("followup_type", followup.followup_type);
+  const heading = document.createElement("div");
+  heading.className = "timeline-heading";
+  heading.append(when, type);
+  top.append(heading, makeContactBadge(followup));
+  item.appendChild(top);
+
+  const logged = Boolean(followup.contact_successful || followup.contact_attempted_date);
+  if (!logged) {
+    const note = document.createElement("p");
+    note.className = "timeline-planned";
+    note.textContent = "Planned. No contact logged yet.";
+    item.appendChild(note);
+  } else {
+    const details = document.createElement("dl");
+    details.className = "timeline-details";
+    [
+      ["Contact attempted", formatDate(followup.contact_attempted_date)],
+      ["Contact method", choiceLabel("contact_method", followup.contact_method)],
+      ["Socket fit OK", choiceLabel("yes_no_unknown", followup.socket_fit_ok)],
+      ["Device in use", choiceLabel("yes_no_unknown", followup.device_in_use)],
+      ["Pain reported", choiceLabel("yes_no_unknown", followup.pain_reported)],
+      ["Skin damage", choiceLabel("yes_no_unknown", followup.skin_damage_reported)],
+      ["Action needed", choiceLabel("action_needed", followup.action_needed)],
+    ].forEach(([label, value]) => details.appendChild(makeDetailPair(label, value)));
+    item.appendChild(details);
+  }
+
+  if (followup.notes_free_text) {
+    const notes = document.createElement("p");
+    notes.className = "timeline-notes";
+    notes.textContent = followup.notes_free_text;
+    item.appendChild(notes);
+  }
+  return item;
+}
+
+/** One label and value inside a follow-up's details. */
+function makeDetailPair(label, value) {
+  const pair = document.createElement("div");
+  pair.className = "timeline-pair";
+  const term = document.createElement("dt");
+  term.textContent = label;
+  const detail = document.createElement("dd");
+  if (value) {
+    detail.textContent = value;
+  } else {
+    detail.className = "not-recorded";
+    detail.textContent = "Not recorded";
+  }
+  pair.append(term, detail);
+  return pair;
+}
+
+/** The badge for how a follow-up's contact went, or "Planned" when nobody has called yet. */
+function makeContactBadge(followup) {
+  const style = CONTACT_BADGES[followup.contact_successful] || CONTACT_BADGES.planned;
+  const badge = document.createElement("span");
+  badge.className = "badge " + style.className;
+  badge.textContent = style.label;
+  badge.setAttribute("role", "img");
+  badge.setAttribute("aria-label", "Contact status: " + style.label);
+  return badge;
+}
+
+/**
+ * Sorts follow-ups newest scheduled date first, the same way getPatient does
+ * in backend/Code.gs: the same scheduled date puts the latest call first,
+ * and rows with no date go last. The dates are "YYYY-MM-DD" text, where
+ * text order is date order.
+ */
+function sortFollowupsNewestFirst(followups) {
+  const keys = ["scheduled_date", "contact_attempted_date", "completed_at"];
+  followups.sort((a, b) => {
+    for (const key of keys) {
+      const x = String(a[key] || "");
+      const y = String(b[key] || "");
+      if (x !== y) {
+        if (x === "") return 1;
+        if (y === "") return -1;
+        return x < y ? 1 : -1;
+      }
+    }
+    return 0;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 7. Adding a follow-up
+// ---------------------------------------------------------------------------
+/** Fills the form's dropdowns and wires its buttons. Runs once at start up. */
+function setUpFollowupForm() {
+  scheduledDateField = makeDateField("new-scheduled-date", "new-scheduled-date-error", "");
+  document.getElementById("new-scheduled-date-slot").appendChild(scheduledDateField.element);
+  fillSelect(document.getElementById("new-followup-type"), CHOICES.followup_type, "Choose a type");
+  fillSelect(
+    document.getElementById("new-contact-successful"),
+    CHOICES.contact_successful,
+    "Not contacted yet"
+  );
+  fillSelect(document.getElementById("new-contact-method"), CHOICES.contact_method, "Not recorded");
+  // Choosing how the contact went usually means a phone call, so the method
+  // fills in as Phone when it is still empty. It can be changed.
+  document.getElementById("new-contact-successful").addEventListener("change", (event) => {
+    const method = document.getElementById("new-contact-method");
+    if (event.target.value && !method.value) method.value = "phone";
+  });
+  document.getElementById("followup-form").addEventListener("submit", (event) => {
+    event.preventDefault(); // stay on this page; the save happens in the background
+    saveNewFollowup();
+  });
+  resetFollowupForm();
+}
+
+/** Empties the form, with today as the scheduled date. */
+function resetFollowupForm() {
+  scheduledDateField.set(todayInSouthAfrica());
+  document.getElementById("new-followup-type").value = "";
+  document.getElementById("new-contact-successful").value = "";
+  document.getElementById("new-contact-method").value = "";
+  document.getElementById("new-notes").value = "";
+  showFormError("");
+  document.getElementById("new-scheduled-date-error").hidden = true;
+}
+
+/**
+ * Checks the form, then saves it through the addFollowup action. While it
+ * is sending, the button is disabled and shows a spinner, and a second press
+ * (or Enter) does nothing, so one press can never save two rows. On success
+ * the form empties and the new follow-up shows, highlighted, in the history.
+ */
+async function saveNewFollowup() {
+  if (addingFollowup || !patient) return;
+  const date = scheduledDateField.read();
+  const dateError = document.getElementById("new-scheduled-date-error");
+  const scheduled = date.error ? "" : date.value;
+  dateError.textContent = date.error || (scheduled ? "" : "Choose the scheduled date.");
+  dateError.hidden = Boolean(scheduled);
+  if (scheduled) {
+    scheduledDateField.input.removeAttribute("aria-invalid");
+  } else {
+    scheduledDateField.input.setAttribute("aria-invalid", "true");
+  }
+  const type = document.getElementById("new-followup-type").value;
+  if (!scheduled || !type) {
+    showFormError(scheduled ? "Choose the follow-up type." : "Check the scheduled date.");
+    (scheduled ? document.getElementById("new-followup-type") : scheduledDateField.input).focus();
+    return;
+  }
+  showFormError("");
+
+  const result = document.getElementById("new-contact-successful").value;
+  const followup = {
+    patient_id: patient.patient_id,
+    scheduled_date: scheduled,
+    followup_type: type,
+  };
+  const method = document.getElementById("new-contact-method").value;
+  if (method) followup.contact_method = method;
+  if (result) {
+    // A logged contact needs the day it happened. The form logs it as today.
+    followup.contact_successful = result;
+    followup.contact_attempted_date = todayInSouthAfrica();
+  }
+  const notes = document.getElementById("new-notes").value.trim();
+  if (notes) followup.notes_free_text = notes;
+
+  const button = document.getElementById("add-followup-button");
+  addingFollowup = true;
+  setBusy([button], button, true);
+  let answer;
+  try {
+    answer = await postToServer({ action: "addFollowup", followup });
+  } catch (err) {
+    addingFollowup = false;
+    setBusy([button], button, false);
+    if (err.code === "auth_required" || err.code === "not_allowed") {
+      showLoadError(err);
+      return;
+    }
+    showFormError("Not saved: " + (err.serverMessage || err.message));
+    showToast("Not saved: " + (err.serverMessage || err.message), "error");
+    return;
+  }
+  addingFollowup = false;
+  setBusy([button], button, false);
+
+  // Show the new follow-up straight away, without loading the record again.
+  const saved = Object.assign({}, followup, { followup_id: answer.followup_id });
+  if (answer.contact_logged) saved.completed_at = new Date().toISOString();
+  patient.followups.push(saved);
+  sortFollowupsNewestFirst(patient.followups);
+  renderTimeline(answer.followup_id);
+  resetFollowupForm();
+  showToast(
+    answer.contact_logged ? "Saved: the contact was logged." : "Saved: the follow-up is planned.",
+    "success"
+  );
+  scheduledDateField.input.focus();
+}
+
+/** Shows a message above the form's button, or hides it for "". */
+function showFormError(message) {
+  const error = document.getElementById("followup-form-error");
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+/**
+ * Fills a dropdown. choices is a list of [value, label]. blankLabel, when
+ * given, adds a first option with an empty value (for example "Not recorded").
+ */
+function fillSelect(select, choices, blankLabel) {
+  const options = [];
+  if (blankLabel) options.push(new Option(blankLabel, ""));
+  choices.forEach(([value, label]) => options.push(new Option(label, value)));
+  select.replaceChildren(...options);
+}

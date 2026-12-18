@@ -13,6 +13,8 @@
  *   CONFIG                  settings for one client (which Sheet, which tabs, sign-in)
  *   addPatient()            checks and saves one new patient, then writes an audit entry
  *   addFollowup()           checks and saves one follow-up (a scheduled or logged contact)
+ *   getPatient()            reads one patient and their whole follow-up history
+ *   updatePatient()         checks and saves changes to one patient's details
  *   getDashboardData()      reads both tabs and works out the dashboard numbers and lists
  *   checkAccess_()          checks the sign-in token and the Staff tab
  *   doPost()                web entry point: every request from the dashboard page
@@ -50,7 +52,7 @@ const CONFIG = {
 
   // The OAuth client ID created in Google Cloud for the dashboard page (see
   // backend/DEPLOYMENT.md). It is not a secret: the dashboard page shows it to
-  // every visitor. It must be the same value as GOOGLE_CLIENT_ID in app.js.
+  // every visitor. It must be the same value as GOOGLE_CLIENT_ID in shared.js.
   // While it is empty, every web request is refused.
   GOOGLE_CLIENT_ID: "237809060652-4spqkft3rmqr1raftalebbo6ktlpeap8.apps.googleusercontent.com",
 
@@ -122,6 +124,29 @@ const FOLLOWUP_CHOICES = {
     "escalate_clinical",
   ],
 };
+
+// The allowed values for each Patients tab column that has a dropdown. These
+// MUST match the tab's dropdowns (checked against the live Demo Clinic Sheet
+// on 18 Dec 2026). addPatient() and updatePatient() check them before writing.
+const PATIENT_CHOICES = {
+  gender: ["female", "male", "other", "prefer not to say"],
+  amputation_level: ["transtibial", "transfemoral", "bilateral", "upper limb", "other"],
+  amputation_cause: [
+    "diabetes",
+    "trauma",
+    "vascular",
+    "congenital",
+    "infection",
+    "cancer",
+    "other",
+  ],
+  consent_signed: ["yes", "no"],
+  status: ["active", "inactive", "deceased", "lost_to_follow_up"],
+};
+
+// The Patients tab column that holds a number (kilometres). It must be above
+// 0, the same rule as the tab's own validation.
+const PATIENT_DISTANCE_FIELD = "distance_to_clinic_km";
 
 // Follow-up fields that must be a calendar date written as YYYY-MM-DD.
 const FOLLOWUP_DATE_FIELDS = ["scheduled_date", "contact_attempted_date"];
@@ -199,6 +224,11 @@ function addPatient(patientData, actorEmail) {
         record[key] = patientData[key];
       }
     });
+
+    // Step 3b: dropdown values, dates and the distance must be valid.
+    const valueProblem = checkPatientValues_(record);
+    if (valueProblem) return { ok: false, error: valueProblem };
+
     record.patient_id = patientId;
     record.created_at = now;
     record.updated_at = now;
@@ -386,6 +416,402 @@ function patientExists_(patientsSheet, patientId) {
   return ids.some(function (row) {
     return cleanText_(row[0]) === patientId;
   });
+}
+
+// ---------------------------------------------------------------------------
+// 3a. Read one patient (the patient record page)
+// ---------------------------------------------------------------------------
+/**
+ * Reads one patient and every follow-up row for them, for the patient record
+ * page (patient.html). Writes a "view_patient" row to the Audit Log, because
+ * the V1 spec (section 2, Tab 3) asks for every read of patient data to be
+ * logged: opening a record shows a person's health details.
+ *
+ * Dates travel to the page as text, so they cannot shift by a day on the way:
+ *   calendar days (date_of_birth, scheduled_date, ...)  "2026-12-18"
+ *   moments in time (created_at, completed_at, ...)     "2026-12-18T07:30:00.000Z"
+ *
+ * @param {string} patientId   The patient_id to read.
+ * @param {string} actorEmail  The signed-in staff member's email. Left out
+ *   when run from the editor, where the owner's email is used instead.
+ * @return {Object} { ok: true, patient } where patient has every Patients tab
+ *   column plus "followups": that patient's follow-up rows, newest scheduled
+ *   date first. Or { ok: false, error }.
+ */
+function getPatient(patientId, actorEmail) {
+  try {
+    const id = cleanText_(patientId);
+    if (!id) return { ok: false, error: "patient_id is required." };
+
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const timeZone = spreadsheet.getSpreadsheetTimeZone();
+    const found = getRowsAsObjects_(getTab_(spreadsheet, CONFIG.PATIENTS_TAB)).filter(function (p) {
+      return cleanText_(p.patient_id) === id;
+    })[0];
+    if (!found) return patientNotFound_(id);
+
+    const followups = getRowsAsObjects_(getTab_(spreadsheet, CONFIG.FOLLOWUPS_TAB))
+      .filter(function (f) {
+        return cleanText_(f.patient_id) === id;
+      })
+      .map(function (f) {
+        return rowForPage_(f, FOLLOWUP_DATE_COLUMNS, timeZone);
+      });
+    sortFollowupsNewestFirst_(followups);
+
+    const patient = rowForPage_(found, PATIENT_DATE_COLUMNS, timeZone);
+    patient.followups = followups;
+
+    // Only the fact of the read goes in the log, never the details shown.
+    appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+      timestamp: new Date().toISOString(),
+      user_email: actorEmail || Session.getEffectiveUser().getEmail(),
+      action: "view_patient",
+      patient_id: id,
+      tab_affected: CONFIG.PATIENTS_TAB + ", " + CONFIG.FOLLOWUPS_TAB,
+      details:
+        "getPatient (" +
+        CONFIG.TENANT_NAME +
+        "): opened the patient record with " +
+        followups.length +
+        " follow-up" +
+        (followups.length === 1 ? "" : "s"),
+    });
+
+    return { ok: true, patient: patient };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Sorts follow-ups so the newest scheduled date comes first. Rows with the
+ * same scheduled date (a planned contact and the calls logged against it)
+ * are put newest call first. Rows with no scheduled date go last.
+ *
+ * The dates are compared as text. That works because they are all written
+ * the same way ("2026-12-18", or "2026-12-18T07:30:00.000Z" for moments),
+ * where text order is date order.
+ */
+function sortFollowupsNewestFirst_(followups) {
+  const keys = ["scheduled_date", "contact_attempted_date", "completed_at"];
+  followups.sort(function (a, b) {
+    for (let i = 0; i < keys.length; i++) {
+      const x = String(a[keys[i]] || "");
+      const y = String(b[keys[i]] || "");
+      if (x !== y) {
+        if (x === "") return 1; // blanks after everything else
+        if (y === "") return -1;
+        return x < y ? 1 : -1; // larger (later) date first
+      }
+    }
+    return 0;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 3b. Edit one patient's details
+// ---------------------------------------------------------------------------
+/**
+ * Saves changes to one patient's details on the Patients tab and records
+ * which fields changed in the Audit Log. Used by the Edit buttons on the
+ * patient record page.
+ *
+ * Only the cells that really change are written, plus updated_at. Writing
+ * cell by cell (not the whole row) means two people editing different
+ * fields of the same patient at the same time cannot undo each other's
+ * work. If they change the SAME field, the later save wins.
+ *
+ * The rules:
+ *  - patient_id, created_at, created_by and updated_at are filled in by the
+ *    server and cannot be changed. A request that tries is refused.
+ *  - Every field must be a column on the Patients tab.
+ *  - full_name and primary_phone cannot be emptied.
+ *  - Dropdown fields must hold one of the tab's dropdown values, dates must
+ *    be written as YYYY-MM-DD, and distance_to_clinic_km must be above 0.
+ *  - Sending a field with an empty value ("") empties that cell.
+ *
+ * @param {string} patientId   The patient to change.
+ * @param {Object} changes     Column names and their new values, for example
+ *                             { full_name: "Thandi Mokoena", status: "inactive" }.
+ * @param {string} actorEmail  The signed-in staff member's email. Left out
+ *   when run from the editor, where the owner's email is used instead.
+ * @return {Object} { ok: true, changed_fields, patient } (plus format_note
+ *   when the cells were saved but a date display format could not be set),
+ *   where patient is the row as getPatient would show it, without
+ *   follow-ups. Or { ok: false, error }.
+ */
+function updatePatient(patientId, changes, actorEmail) {
+  try {
+    // Step 1: the request's shape.
+    const id = cleanText_(patientId);
+    if (!id) return { ok: false, error: "patient_id is required." };
+    if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
+      return { ok: false, error: "changes must be an object of column names and new values." };
+    }
+    const fields = Object.keys(changes);
+    if (fields.length === 0) {
+      return { ok: false, error: "changes is empty: send at least one field to change." };
+    }
+
+    // Step 2: fields only the server may set.
+    const locked = fields.filter(function (field) {
+      return SERVER_FILLED_FIELDS.indexOf(field) !== -1;
+    });
+    if (locked.length > 0) {
+      return {
+        ok: false,
+        error:
+          "These fields are filled in by the server and cannot be changed: " +
+          locked.join(", ") +
+          ".",
+      };
+    }
+
+    // Step 3: every field must be a column on the tab.
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const sheet = getTab_(spreadsheet, CONFIG.PATIENTS_TAB);
+    const headers = getHeaders_(sheet);
+    const unknown = fields.filter(function (field) {
+      return headers.indexOf(field) === -1;
+    });
+    if (unknown.length > 0) {
+      return {
+        ok: false,
+        error: "Not a column on the Patients tab: " + unknown.join(", ") + ".",
+      };
+    }
+
+    // Step 4: tidy the new values. Text is trimmed. Anything that is not text
+    // or a number is refused. Numbers are turned into text, except for the
+    // distance, so a phone number sent as a number still keeps its digits as
+    // text (the leading 0 is the caller's to send).
+    const record = {};
+    for (let i = 0; i < fields.length; i++) {
+      const field = fields[i];
+      const value = changes[field];
+      if (value !== null && value !== undefined && typeof value === "object") {
+        return { ok: false, error: field + " must be text or a number." };
+      }
+      if (isBlank_(value)) {
+        record[field] = "";
+      } else if (field === PATIENT_DISTANCE_FIELD) {
+        record[field] = value;
+      } else {
+        record[field] = String(value).trim();
+      }
+    }
+
+    // Step 5: required fields stay filled, and every value must be allowed.
+    const emptied = REQUIRED_FIELDS.filter(function (field) {
+      return record[field] === "";
+    });
+    if (emptied.length > 0) {
+      return { ok: false, error: "These fields cannot be left empty: " + emptied.join(", ") + "." };
+    }
+    const valueProblem = checkPatientValues_(record);
+    if (valueProblem) return { ok: false, error: valueProblem };
+
+    // Step 6: find the patient's row.
+    const rowNumber = findRowNumber_(sheet, headers, "patient_id", id);
+    if (!rowNumber) return patientNotFound_(id);
+    const timeZone = spreadsheet.getSpreadsheetTimeZone();
+    const before = rowForPage_(
+      rowValuesAsObject_(sheet, headers, rowNumber),
+      PATIENT_DATE_COLUMNS,
+      timeZone
+    );
+
+    // Step 7: keep only the fields whose value really changes.
+    const changed = fields.filter(function (field) {
+      return String(before[field]) !== String(record[field]);
+    });
+    if (changed.length === 0) {
+      return { ok: true, changed_fields: [], patient: before };
+    }
+
+    // Step 8: write the changed cells and updated_at, then save them.
+    const now = new Date().toISOString();
+    const userEmail = actorEmail || Session.getEffectiveUser().getEmail();
+    record.updated_at = now;
+    const toWrite = changed.concat(headers.indexOf("updated_at") === -1 ? [] : ["updated_at"]);
+    toWrite.forEach(function (field) {
+      sheet
+        .getRange(rowNumber, headers.indexOf(field) + 1, 1, 1)
+        .setValues([[toCellValue_(record[field], timeZone)]]);
+    });
+    // Save the values on their own, before the log row and any formatting,
+    // so a later refusal cannot undo them (see runDateMigration_).
+    try {
+      SpreadsheetApp.flush();
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          "Nothing was changed, because Google Sheets refused the update: " +
+          (err && err.message ? err.message : err),
+      };
+    }
+
+    // Step 9: the audit row names the fields, never the values (the log is
+    // read by more people than the record, and must not copy health details).
+    appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+      timestamp: now,
+      user_email: userEmail,
+      action: "update_patient",
+      patient_id: id,
+      tab_affected: CONFIG.PATIENTS_TAB,
+      details: "updatePatient (" + CONFIG.TENANT_NAME + "): changed " + changed.join(", "),
+    });
+
+    // Step 10: date cells show as dd/mm/yyyy, updated_at as a timestamp.
+    const formatNote = formatPatientCells_(sheet, headers, rowNumber, toWrite);
+
+    const answer = {
+      ok: true,
+      changed_fields: changed,
+      patient: rowForPage_(
+        rowValuesAsObject_(sheet, headers, rowNumber),
+        PATIENT_DATE_COLUMNS,
+        timeZone
+      ),
+    };
+    if (formatNote) answer.format_note = formatNote;
+    return answer;
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Checks the Patients fields that have rules, for addPatient and
+ * updatePatient. Returns "" when all is well (and tidies the values in
+ * place: dropdown values to lower case, dates trimmed, the distance to a
+ * number), or a message naming the first problem. Blank fields are skipped.
+ */
+function checkPatientValues_(record) {
+  const choiceProblem = checkChoices_(record, PATIENT_CHOICES);
+  if (choiceProblem) return choiceProblem;
+
+  const dateFields = PATIENT_DATE_COLUMNS.dates;
+  for (let i = 0; i < dateFields.length; i++) {
+    const field = dateFields[i];
+    if (isBlank_(record[field])) continue;
+    const text = cleanText_(record[field]);
+    if (!parseIsoDay_(text)) {
+      return field + " must be a date written as YYYY-MM-DD, for example 2026-12-18.";
+    }
+    record[field] = text;
+  }
+
+  if (!isBlank_(record[PATIENT_DISTANCE_FIELD])) {
+    const km = Number(cleanText_(record[PATIENT_DISTANCE_FIELD]));
+    if (!isFinite(km) || km <= 0) {
+      return PATIENT_DISTANCE_FIELD + " must be a number of kilometres above 0, for example 12.5.";
+    }
+    record[PATIENT_DISTANCE_FIELD] = km;
+  }
+  return "";
+}
+
+/**
+ * Gives the cells just written for a patient their display format: dd/mm/yyyy
+ * for calendar days, dd/mm/yyyy hh:mm:ss for timestamps. Blank cells and text
+ * cells are left alone. The values are already saved when this runs, so a
+ * refusal is caught and returned as a note instead of undoing them.
+ */
+function formatPatientCells_(sheet, headers, rowNumber, fields) {
+  const byFormat = {};
+  fields.forEach(function (field) {
+    let format = "";
+    if (PATIENT_DATE_COLUMNS.dates.indexOf(field) !== -1) format = DATE_FORMAT;
+    if (PATIENT_DATE_COLUMNS.timestamps.indexOf(field) !== -1) format = TIMESTAMP_FORMAT;
+    if (!format) return;
+    const cell = sheet.getRange(rowNumber, headers.indexOf(field) + 1, 1, 1).getValues()[0][0];
+    if (!isDate_(cell)) return;
+    (byFormat[format] = byFormat[format] || []).push(
+      columnLetter_(headers.indexOf(field) + 1) + rowNumber
+    );
+  });
+  try {
+    Object.keys(byFormat).forEach(function (format) {
+      sheet.getRangeList(byFormat[format]).setNumberFormat(format);
+    });
+    SpreadsheetApp.flush();
+    return "";
+  } catch (err) {
+    const note =
+      "The changes were saved, but a date display format could not be set: " +
+      (err && err.message ? err.message : err);
+    Logger.log(note);
+    return note;
+  }
+}
+
+/** The answer for a patient_id that is not on the Patients tab. */
+function patientNotFound_(patientId) {
+  return {
+    ok: false,
+    code: "not_found",
+    error: "No patient with patient_id " + patientId + " was found on the Patients tab.",
+  };
+}
+
+/**
+ * The Sheet row number (2 or more) of the first row whose idColumn holds id,
+ * or 0 when there is none. Reads only that one column, in one call.
+ */
+function findRowNumber_(sheet, headers, idColumn, id) {
+  const index = headers.indexOf(idColumn);
+  if (index === -1) {
+    throw new Error('Tab "' + sheet.getName() + '" has no ' + idColumn + " column.");
+  }
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+  const ids = sheet.getRange(2, index + 1, lastRow - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) {
+    if (cleanText_(ids[i][0]) === id) return i + 2;
+  }
+  return 0;
+}
+
+/** One row of a tab as an object keyed by column name. */
+function rowValuesAsObject_(sheet, headers, rowNumber) {
+  const cells = sheet.getRange(rowNumber, 1, 1, headers.length).getValues()[0];
+  const record = {};
+  headers.forEach(function (key, i) {
+    if (key) record[key] = cells[i];
+  });
+  return record;
+}
+
+/**
+ * Turns one row read from a tab into values that travel safely to the page
+ * as JSON. columns says which columns are calendar days and which are
+ * timestamps (PATIENT_DATE_COLUMNS or FOLLOWUP_DATE_COLUMNS).
+ *  - A date cell in a calendar-day column becomes "2026-12-18": the day the
+ *    Sheet shows. (Sending the Date itself would turn midnight in
+ *    Johannesburg into 22:00 the day before in UTC, a day too early.)
+ *  - Any other date cell becomes a UTC timestamp, "2026-12-18T07:30:00.000Z".
+ *  - Numbers stay numbers. Everything else becomes trimmed text, without the
+ *    apostrophe that keeps phone numbers as text in the Sheet.
+ */
+function rowForPage_(row, columns, timeZone) {
+  const out = {};
+  Object.keys(row).forEach(function (key) {
+    const value = row[key];
+    if (isDate_(value)) {
+      out[key] =
+        columns.dates.indexOf(key) !== -1
+          ? Utilities.formatDate(value, timeZone, "yyyy-MM-dd")
+          : value.toISOString();
+    } else if (typeof value === "number") {
+      out[key] = value;
+    } else {
+      out[key] = cleanText_(value);
+    }
+  });
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -759,7 +1185,8 @@ function normaliseEmail_(value) {
 // ---------------------------------------------------------------------------
 /**
  * Google calls this automatically when someone sends an HTTP POST to the
- * deployed web app URL. Every request from the dashboard page comes in here.
+ * deployed web app URL. Every request from the dashboard page and the
+ * patient record page comes in here.
  * The body is JSON text, for example:
  *   {"action":"getDashboard","id_token":"eyJhbGciOi..."}
  *   {"action":"addPatient","id_token":"eyJhbGciOi...",
@@ -768,6 +1195,9 @@ function normaliseEmail_(value) {
  *    "followup":{"patient_id":"81dc...","scheduled_date":"2026-12-04",
  *                "followup_type":"week_2","contact_successful":"yes",
  *                "contact_method":"phone","contact_attempted_date":"2026-12-18"}}
+ *   {"action":"getPatient","id_token":"eyJhbGciOi...","patient_id":"81dc..."}
+ *   {"action":"updatePatient","id_token":"eyJhbGciOi...","patient_id":"81dc...",
+ *    "changes":{"status":"inactive"}}
  *
  * Why POST for reading too: the token must travel with the request. In a GET
  * it would sit in the web address, and web addresses end up in server logs
@@ -813,6 +1243,14 @@ function handleRequest_(body) {
     if (request.action === "addFollowup") {
       return addFollowup(request.followup, access.email);
     }
+    if (request.action === "getPatient") {
+      const record = getPatient(request.patient_id, access.email);
+      if (record.ok) record.signed_in_as = access.email;
+      return record;
+    }
+    if (request.action === "updatePatient") {
+      return updatePatient(request.patient_id, request.changes, access.email);
+    }
     // No action at all means addPatient: that is how requests looked before
     // there was more than one way to write, so older callers keep working.
     if (request.action === "addPatient" || isBlank_(request.action)) {
@@ -820,7 +1258,8 @@ function handleRequest_(body) {
     }
     return refusal_(
       "bad_request",
-      'Unknown action. Use "getDashboard", "addPatient" or "addFollowup".'
+      'Unknown action. Use "getDashboard", "addPatient", "addFollowup", "getPatient" or ' +
+        '"updatePatient".'
     );
   } catch (err) {
     // For example Google's token service or the Sheet could not be reached.

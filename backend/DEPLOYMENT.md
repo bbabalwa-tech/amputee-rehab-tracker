@@ -26,18 +26,48 @@ Every request is a POST whose body is one JSON object. Every body carries
 Staff tab. Without it nothing is read or written. The `action` field says
 what to do:
 
-| `action`       | What it does                                      | Other fields in the body           | Answer when it works                                   |
-| -------------- | ------------------------------------------------- | ---------------------------------- | ------------------------------------------------------ |
-| `getDashboard` | Reads the numbers and lists for the dashboard     | none                               | `ok: true` with the counts and patient lists           |
-| `addPatient`   | Adds one row to the **Patients** tab              | `patient`: the patient's fields    | `ok: true` and the new `patient_id`                    |
-| `addFollowup`  | Adds one row to the **Followups** tab             | `followup`: the follow-up's fields | `ok: true`, the new `followup_id` and `contact_logged` |
-| (none)         | Same as `addPatient`, so older callers still work | `patient`                          | as for `addPatient`                                    |
+| `action`        | What it does                                      | Other fields in the body           | Answer when it works                                   |
+| --------------- | ------------------------------------------------- | ---------------------------------- | ------------------------------------------------------ |
+| `getDashboard`  | Reads the numbers and lists for the dashboard     | none                               | `ok: true` with the counts and patient lists           |
+| `addPatient`    | Adds one row to the **Patients** tab              | `patient`: the patient's fields    | `ok: true` and the new `patient_id`                    |
+| `addFollowup`   | Adds one row to the **Followups** tab             | `followup`: the follow-up's fields | `ok: true`, the new `followup_id` and `contact_logged` |
+| `getPatient`    | Reads one patient and all their follow-ups        | `patient_id`                       | `ok: true` and `patient`, with a `followups` list      |
+| `updatePatient` | Changes some of one patient's details             | `patient_id` and `changes`         | `ok: true`, `changed_fields` and the updated `patient` |
+| (none)          | Same as `addPatient`, so older callers still work | `patient`                          | as for `addPatient`                                    |
 
 Any other `action` is refused with "Unknown action" and nothing is written.
 
 Since Session 8 the dashboard page writes as well as reads: the **Log call**
 button on a table row sends `addFollowup` (since Session 8.1; Session 8 had
 **Called ✓** and **Attempted** buttons that sent the same request).
+
+Since Session 9 the patient record page (`patient.html`) sends
+`getPatient` when it opens and `updatePatient` when someone saves an edited
+field. It also sends `addFollowup` from its **Add a follow-up** form.
+
+### `getPatient` and `updatePatient`
+
+- **`getPatient`** answers with every column of the patient's row on the
+  **Patients** tab, plus `followups`: every row of the **Followups** tab
+  for that patient, newest `scheduled_date` first. Dates come back as
+  `YYYY-MM-DD`. A `patient_id` that is not on the tab is refused with
+  `code: "not_found"`. Each read adds a `view_patient` row to the
+  **Audit Log** tab, because POPIA asks for a record of who looked at a
+  patient's health information. The row names the patient and how many
+  follow-ups were shown, not any of the details.
+- **`updatePatient`** takes `changes`, an object of column names and new
+  values, for example `{"full_name": "TEST New Name"}`. It refuses the
+  whole request, and writes nothing, if any value is wrong: an unknown
+  column, a column the server fills (`patient_id`, `created_at`,
+  `created_by`, `updated_at`), a date that is not `YYYY-MM-DD`, a dropdown
+  value that is not one of the Sheet's choices (`status` is one of
+  `active`, `inactive`, `deceased`, `lost_to_follow_up`), a distance that
+  is not above 0, or an empty `full_name` or `primary_phone`. Only the
+  cells that really change are written, plus `updated_at`. Each save adds
+  an `update_patient` row to the **Audit Log** tab naming the fields that
+  changed (not their old or new values).
+- Both go through the same sign-in and Staff tab check as every other
+  action. Any active staff member can read and edit any patient.
 
 ### The `followup` fields
 
@@ -175,7 +205,7 @@ backend. That is expected and writes nothing to the Sheet.
     for a name and email address, any Google account can press the sign-in
     button without being added as a test user. The Staff tab decides who
     actually gets in.
-13. Send the Client ID in the task thread. Claude puts it in `app.js` and
+13. Send the Client ID in the task thread. Claude puts it in `shared.js` and
     `backend/Code.gs` (both files need the same value). Google can take from
     5 minutes to a few hours before a new origin works.
 
@@ -252,7 +282,7 @@ Staff tab.
 The Staff tab can't lock the owner out: `OWNER_EMAIL` in `Code.gs` always
 lets blossworkflows@gmail.com in, even if the Staff tab is missing or your
 row says `no`. If you still can't get in, the usual causes are: the client ID
-in `app.js` and `Code.gs` don't match, Google hasn't switched on the new
+in `shared.js` and `Code.gs` don't match, Google hasn't switched on the new
 origin yet (wait an hour and try again), or you chose a different Google
 account in the sign-in box.
 
@@ -598,19 +628,77 @@ the calls logged that day.
    out, the "Due in next 7 days" tile drops from 1 to 0, and the success
    rate counts one more call that reached the patient.
 
+## Session 9: the patient record page
+
+This change has two parts: a new page (`patient.html`, `patient.js`, a new
+shared file `shared.js`, and changes to `index.html`, `app.js` and
+`style.css`), which GitHub Pages publishes a minute or two after the merge,
+and two new backend actions (`getPatient` and `updatePatient`) in
+`Code.gs`. **The page does not work until the backend is redeployed**,
+because the live web app does not know the two new actions yet and refuses
+them with "Unknown action".
+
+1. Open a private window (**Ctrl+Shift+N**) and sign in to
+   https://script.google.com as blossworkflows@gmail.com only.
+2. Open the Apps Script project **Amputee Rehab Tracker Backend**.
+3. Open `Code.gs`, select everything (**Ctrl+A**), delete it, paste the new
+   `backend/Code.gs` from the `main` branch on GitHub, and save
+   (**Ctrl+S**).
+4. Run `testGetDashboardData` once from the function menu at the top. It only
+   reads. Check the log shows `ok: true`.
+5. Click **Deploy**, then **Manage deployments**, select the deployment, and
+   click the pencil (**Edit**).
+6. Under **Version**, choose **New version**, type the description
+   `v6 patient record page`, and click **Deploy**. The web app URL stays the
+   same.
+
+### Checking it
+
+1. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a private
+   window, press **Ctrl+Shift+R**, and sign in.
+2. Every patient name in the **Patients needing contact** table, and in a
+   tile's **Show who** list, is now a link. Click one. The patient record
+   page opens without asking you to sign in again, with the name at the
+   top, a status badge, their phone numbers, every detail from the
+   Patients tab, and their follow-ups, newest first.
+3. Press **Edit** next to **Nearest clinic**, type a new value, and press
+   **Enter** (or **Save**). A message at the bottom says it was saved. Press
+   **Ctrl+Shift+R**: the new value is still there. In the Sheet, that row's
+   `updated_at` has changed and the **Audit Log** tab has an
+   `update_patient` row naming `nearest_clinic`.
+4. Press **Edit** next to **Date of birth**, type `31/02/1990` and press
+   **Enter**. It is refused before anything is sent. **Pick date** opens a
+   calendar instead.
+5. In **Add a follow-up**, leave today's date, choose **Ad hoc**, and press
+   **Add follow-up**. It appears in the history (at the top if it is the
+   newest date) with a short yellow glow, and the Followups Table has a new
+   row.
+6. The **Audit Log** tab has a `view_patient` row for each time a record was
+   opened.
+
+### If something goes wrong
+
+- **"Unknown action" on the patient page:** the redeploy in step 6 did not
+  go through. Check **Manage deployments** shows a version called
+  `v6 patient record page`.
+- **The patient page asks you to sign in although you just did on the
+  dashboard:** the browser blocks storage for the site (for example a
+  strict privacy setting). Sign in again on the patient page; it still
+  works, it just asks once per page.
+
 ## Adding and removing staff
 
 The **Staff** tab in the clinic's Sheet is the list of everyone who may use
 the tracker. One row per person:
 
-| Column      | What to type                                        |
-| ----------- | --------------------------------------------------- |
-| `email`     | The Google account they sign in with                |
-| `full_name` | Their name                                          |
-| `role`      | `admin` or `staff` (both can read and add, for now) |
-| `active`    | `yes` to let them in, `no` to stop them             |
-| `added_at`  | Today's date                                        |
-| `added_by`  | Your email                                          |
+| Column      | What to type                                              |
+| ----------- | --------------------------------------------------------- |
+| `email`     | The Google account they sign in with                      |
+| `full_name` | Their name                                                |
+| `role`      | `admin` or `staff` (both can read, add and edit, for now) |
+| `active`    | `yes` to let them in, `no` to stop them                   |
+| `added_at`  | Today's date                                              |
+| `added_by`  | Your email                                                |
 
 - **To remove someone, change `active` to `no`. Never delete the row**, so the
   record of who had access, and when, stays.
@@ -683,7 +771,7 @@ with made-up rows. No Google account or internet is needed. They need Node.js
 npm test
 ```
 
-3. The last lines should say `# pass 68` and `# fail 0`.
+3. The last lines should say `# pass 117` and `# fail 0`.
 
 ## Security
 
