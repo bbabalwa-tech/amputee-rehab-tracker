@@ -74,6 +74,7 @@ test("1. empty tabs: zero counts, no success rate, empty table", () => {
   assert.equal(data.ok, true);
   assert.equal(data.total_active_patients, 0);
   assert.equal(data.due_soon, 0);
+  assert.equal(data.recently_due, 0);
   assert.equal(data.overdue_count, 0);
   assert.equal(data.in_trouble_count, 0);
   assert.equal(data.contact_success_rate_30d, null);
@@ -81,7 +82,7 @@ test("1. empty tabs: zero counts, no success rate, empty table", () => {
   assert.equal(data.generated_at, NOW.toISOString());
 });
 
-test("2. a mix of due soon, overdue, in trouble and completed follow-ups", () => {
+test("2. a mix of due soon, recently due, overdue, in trouble and completed follow-ups", () => {
   const patients = [
     ["p1", "Alice", "0820000001", "active", "Dr A"],
     ["p2", "Bongi", "0820000002", "active", "Dr B"],
@@ -92,7 +93,7 @@ test("2. a mix of due soon, overdue, in trouble and completed follow-ups", () =>
     followup("f2", "p1", 5, "no", -1), // in 5 days, tried yesterday, no answer: due soon
     followup("f3", "p2", 7, ""), // in 7 days: due soon (last day of the window)
     followup("f4", "p2", 8, ""), // in 8 days: not yet
-    followup("f5", "p1", -3, ""), // 3 days late: not counted anywhere yet
+    followup("f5", "p1", -3, ""), // 3 days late: recently due
     followup("f6", "p2", -10, "partial", -9), // 10 days late, partial contact: overdue
     followup("f7", "p1", -30, ""), // 30 days late: in trouble
     followup("f8", "p3", -40, "yes", -39), // done: never counted
@@ -101,6 +102,7 @@ test("2. a mix of due soon, overdue, in trouble and completed follow-ups", () =>
   const data = dashboardFor(patients, followups);
   assert.equal(data.total_active_patients, 3);
   assert.equal(data.due_soon, 3);
+  assert.equal(data.recently_due, 1);
   assert.equal(data.overdue_count, 2, "overdue includes the in-trouble one");
   assert.equal(data.in_trouble_count, 1);
   assert.deepEqual(
@@ -251,12 +253,14 @@ test("9. only active patients' follow-ups reach the queues and the table", () =>
   const followups = [];
   ["p1", "p2", "p3", "p4", "p5", "ghost"].forEach((id) => {
     followups.push(followup(id + "-due", id, 2, "")); // due soon
+    followups.push(followup(id + "-recent", id, -4, "no", -1)); // recently due, tried yesterday
     followups.push(followup(id + "-late", id, -10, "")); // overdue
     followups.push(followup(id + "-old", id, -40, "no", -2)); // in trouble, tried 2 days ago
   });
   const data = dashboardFor(patients, followups);
   assert.equal(data.total_active_patients, 1);
   assert.equal(data.due_soon, 1, "only Alice's");
+  assert.equal(data.recently_due, 1, "only Alice's");
   assert.equal(data.overdue_count, 2, "only Alice's two");
   assert.equal(data.in_trouble_count, 1);
   assert.deepEqual(
@@ -264,7 +268,8 @@ test("9. only active patients' follow-ups reach the queues and the table", () =>
     ["Alice", "Alice"],
     "no deceased, inactive, lost, blank-status or unknown patient in the table"
   );
-  // The success rate still counts all 6 attempts made in the last 30 days.
+  // The success rate still counts all 12 attempts made in the last 30 days
+  // (two for each of the six patient ids), none of them successful.
   assert.equal(data.contact_success_rate_30d, 0);
 });
 
@@ -280,6 +285,8 @@ test("10. seeded Demo Clinic data on 17 Dec 2026 gives the expected numbers", ()
   const data = JSON.parse(JSON.stringify(code.getDashboardData()));
   assert.equal(data.total_active_patients, 11);
   assert.equal(data.due_soon, 1);
+  // DEMO Themba Nkosi's week 2 follow-up, scheduled 14 Dec, no attempt yet.
+  assert.equal(data.recently_due, 1);
   assert.equal(data.overdue_count, 6);
   assert.equal(data.in_trouble_count, 6);
   assert.equal(data.contact_success_rate_30d, 100);
@@ -337,4 +344,48 @@ test("12. addPatient still writes by header name after the refactor", () => {
   assert.equal(row[2], "'0820000000");
   assert.equal(row[3], "'owner@example.com");
   assert.equal(code.tabs["Audit Log"].rows.length, 2);
+});
+
+test("13. recently due: 1 and 7 days late count, 0 and 8 days late do not", () => {
+  const patients = [["p1", "Alice", "0820000001", "active", "Dr A"]];
+  const followups = [
+    followup("today", "p1", 0, ""), // due today: due soon, not recently due
+    followup("one", "p1", -1, ""), // 1 day late: recently due
+    followup("seven", "p1", -7, ""), // 7 days late: recently due (last day)
+    followup("eight", "p1", -8, ""), // 8 days late: overdue instead
+  ];
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.recently_due, 2);
+  assert.equal(data.due_soon, 1, "only the one due today");
+  assert.equal(data.overdue_count, 1, "only the one 8 days late");
+  assert.deepEqual(
+    data.overdue_patients.map((r) => r.days_overdue),
+    [8],
+    "recently due follow-ups are not added to the overdue table"
+  );
+});
+
+test("14. recently due ignores successful follow-ups but counts no and partial", () => {
+  const patients = [["p1", "Alice", "0820000001", "active", "Dr A"]];
+  const followups = [
+    followup("done", "p1", -3, "yes", -2), // reached: not counted
+    followup("done-caps", "p1", -3, " Yes ", -2), // capitals and spaces ignored
+    followup("no", "p1", -3, "no", -2), // tried, no answer: still open
+    followup("partial", "p1", -3, "partial", -2), // spoke to family only: still open
+    followup("blank", "p1", -3, ""), // not tried yet: still open
+  ];
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.recently_due, 3);
+});
+
+test("15. every open follow-up from today to 30 days late lands on exactly one tile", () => {
+  // Due soon, recently due and overdue must sit side by side with no gap and
+  // no overlap. This fails if RECENTLY_DUE_LOOKBACK_DAYS and
+  // OVERDUE_AFTER_DAYS are ever changed so that they no longer match.
+  const patients = [["p1", "Alice", "0820000001", "active", "Dr A"]];
+  for (let daysLate = 0; daysLate <= 30; daysLate++) {
+    const data = dashboardFor(patients, [followup("f", "p1", -daysLate, "")]);
+    const tiles = data.due_soon + data.recently_due + data.overdue_count;
+    assert.equal(tiles, 1, daysLate + " days late shows on " + tiles + " tiles");
+  }
 });

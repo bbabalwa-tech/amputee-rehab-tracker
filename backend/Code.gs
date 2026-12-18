@@ -68,8 +68,12 @@ const TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo";
 const GOOGLE_ISSUERS = ["accounts.google.com", "https://accounts.google.com"];
 
 // Dashboard rules, in days. Changing a number here changes the dashboard.
+// Keep RECENTLY_DUE_LOOKBACK_DAYS equal to OVERDUE_AFTER_DAYS: if it is
+// smaller, some late follow-ups show on no tile; if it is bigger, some show on
+// two. Test 15 in backend/tests/dashboard.test.js fails if they differ.
 const DASHBOARD = {
   DUE_SOON_DAYS: 7, // due soon: scheduled from today up to 7 days ahead
+  RECENTLY_DUE_LOOKBACK_DAYS: 7, // recently due: scheduled 1 to 7 days ago
   OVERDUE_AFTER_DAYS: 7, // overdue: scheduled MORE than 7 days ago (spec section 4)
   IN_TROUBLE_AFTER_DAYS: 21, // in trouble: scheduled MORE than 21 days ago
   SUCCESS_RATE_WINDOW_DAYS: 30, // success rate looks back 30 days, today included
@@ -164,13 +168,19 @@ function addPatient(patientData, actorEmail) {
  * "Open" below means a follow-up whose contact_successful is not "yes"
  * (blank, "no" and "partial" all count as still open).
  *
- * Only ACTIVE patients' follow-ups go into due soon, overdue, in trouble and
- * the overdue table. A patient marked inactive, deceased or
+ * The queues, by how many days late an open follow-up is:
+ *   due soon       0 to 7 days ahead (due today counts here)
+ *   recently due   1 to 7 days late: a count to watch, not on the table yet
+ *   overdue        more than 7 days late, with in trouble (more than 21)
+ *                  as part of it; these are the rows of the overdue table
+ *
+ * Only ACTIVE patients' follow-ups go into due soon, recently due, overdue,
+ * in trouble and the overdue table. A patient marked inactive, deceased or
  * lost_to_follow_up never appears there, so nobody is asked to phone them or
  * their family. The success rate still counts every attempt that was made.
  *
- * @return {Object} { ok: true, total_active_patients, due_soon, overdue_count,
- *   in_trouble_count, contact_success_rate_30d, overdue_patients,
+ * @return {Object} { ok: true, total_active_patients, due_soon, recently_due,
+ *   overdue_count, in_trouble_count, contact_success_rate_30d, overdue_patients,
  *   generated_at } or { ok: false, error: "..." }
  */
 function getDashboardData() {
@@ -212,6 +222,7 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
   const totalActive = patients.filter(isActive_).length;
 
   let dueSoon = 0;
+  let recentlyDue = 0;
   let overdue = 0;
   let inTrouble = 0;
   let attempts30d = 0;
@@ -232,7 +243,7 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
       }
     }
 
-    // The three queues only look at open follow-ups with a scheduled date,
+    // The queues only look at open follow-ups with a scheduled date,
     // for patients who are active. A follow-up whose patient_id matches no
     // patient is left out too, because we can't tell if they are active.
     if (successful) return;
@@ -244,6 +255,9 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
 
     if (daysLate <= 0 && -daysLate <= DASHBOARD.DUE_SOON_DAYS) {
       dueSoon++;
+    }
+    if (daysLate >= 1 && daysLate <= DASHBOARD.RECENTLY_DUE_LOOKBACK_DAYS) {
+      recentlyDue++;
     }
     if (daysLate > DASHBOARD.OVERDUE_AFTER_DAYS) {
       overdue++; // in-trouble follow-ups are counted here too
@@ -273,6 +287,7 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
     ok: true,
     total_active_patients: totalActive,
     due_soon: dueSoon,
+    recently_due: recentlyDue,
     overdue_count: overdue,
     in_trouble_count: inTrouble,
     contact_success_rate_30d:
@@ -352,7 +367,8 @@ function fetchTokenInfo_(idToken) {
   if (response.getResponseCode() !== 200) return null;
   try {
     return JSON.parse(response.getContentText());
-  } catch (err) {
+  } catch {
+    // Not JSON, so treat it like any other "not valid" answer.
     return null;
   }
 }
