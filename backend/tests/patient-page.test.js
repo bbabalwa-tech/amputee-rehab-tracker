@@ -133,21 +133,31 @@ function fakePatient() {
   };
 }
 
+// The day the patient page tests pretend it is, so the late badges and the
+// banner do not change with the real date.
+const TEST_TODAY = "2026-12-08";
+
 /**
  * The patient page with a fake patient on it. Requests are recorded in
  * `sent` and wait until the test calls serverSays.ok(data) or
- * serverSays.fail(message, code).
+ * serverSays.fail(message, code). options:
+ *   today     the day it is, "YYYY-MM-DD" (TEST_TODAY when left out)
+ *   patient   changes to fakePatient(), for example { followups: [...] }
  */
-function patientPage() {
+function patientPage(options) {
+  const opts = options || {};
   const loaded = loadScripts(["shared.js", "patient.js"], { search: "?id=p1" });
   const { page, document } = loaded;
+  const today = opts.today || TEST_TODAY;
+  page.todayInSouthAfrica = () => today;
+  page.resetFollowupForm(); // the form filled in the real today when it loaded
   const sent = [];
   const waiting = [];
   page.postToServer = (body) => {
     sent.push(plain(body));
     return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
   };
-  page.renderPatient(fakePatient());
+  page.renderPatient(Object.assign(fakePatient(), opts.patient || {}));
   page.showState("ready");
   const field = (name) => vm.runInContext("fieldContainers", page).get(name);
   return Object.assign(loaded, {
@@ -527,4 +537,317 @@ test("patient page 19. timestamps read like the dates, in South African time", (
   const { page } = loadScripts(["shared.js"]);
   assert.equal(page.formatTimestamp(new Date("2026-12-04T07:05:00Z")), "4 Dec 2026, 09:05");
   assert.equal(page.formatTimestamp(new Date("2026-12-31T22:30:00Z")), "1 Jan 2027, 00:30");
+});
+
+// ---------------------------------------------------------------------------
+// Session 11.5: late badges, the upcoming banner, the duplicate check
+// ---------------------------------------------------------------------------
+
+/** A follow-up for the fake patient. contact adds a logged call. */
+function followup(id, scheduled, type, contact) {
+  const row = { followup_id: id, patient_id: "p1", scheduled_date: scheduled, followup_type: type };
+  if (contact) {
+    row.contact_attempted_date = contact.date;
+    row.contact_successful = contact.result;
+    row.contact_method = "phone";
+  }
+  return row;
+}
+
+/** The history item for one follow-up, found by its date and type text. */
+function itemFor(t, dateText, typeText) {
+  return t.timeline.children.find(
+    (item) => item.textContent.includes(dateText) && item.textContent.includes(typeText)
+  );
+}
+
+/** A history item's badge text. */
+function badgeOf(item) {
+  return item.querySelector(".badge").textContent;
+}
+
+test("patient page 20. a follow-up with no call shows Planned, Overdue or Critical by days late", () => {
+  const t = patientPage({
+    today: "2026-12-30",
+    patient: {
+      followups: [
+        followup("a", "2027-01-05", "month_3"), // not due yet
+        followup("b", "2026-12-23", "ad_hoc"), // 7 days late: still Planned
+        followup("c", "2026-12-22", "week_6"), // 8 days late: Overdue
+        followup("d", "2026-12-09", "week_2"), // 21 days late: still Overdue
+        followup("e", "2026-12-08", "month_6"), // 22 days late: Critical
+      ],
+    },
+  });
+  assert.equal(badgeOf(itemFor(t, "5 Jan 2027", "Month 3")), "Planned");
+  assert.equal(badgeOf(itemFor(t, "23 Dec 2026", "Ad hoc")), "Planned");
+  assert.match(
+    itemFor(t, "23 Dec 2026", "Ad hoc").textContent,
+    /Planned\. No contact logged yet\./
+  );
+
+  const overdue = itemFor(t, "22 Dec 2026", "Week 6");
+  assert.equal(badgeOf(overdue), "Overdue");
+  assert.ok(overdue.querySelector(".badge").classList.contains("badge-overdue"));
+  assert.match(overdue.textContent, /No contact logged yet\. 8 days late\./);
+  assert.equal(overdue.querySelector(".info-tip"), null);
+  assert.equal(badgeOf(itemFor(t, "9 Dec 2026", "Week 2")), "Overdue");
+
+  const critical = itemFor(t, "8 Dec 2026", "Month 6");
+  assert.equal(badgeOf(critical), "Critical");
+  assert.equal(
+    critical.querySelector(".badge").getAttribute("aria-label"),
+    "Contact status: Critical"
+  );
+  assert.match(critical.textContent, /22 days late\./);
+  // The same "i" as the dashboard, with the new wording.
+  const tip = critical.querySelector(".info-tip-text");
+  assert.match(tip.textContent, /^More than 21 days past this scheduled check-in, with no /);
+  assert.equal(tip.textContent, vm.runInContext("CRITICAL_EXPLANATION", t.page));
+});
+
+test("patient page 21. a reached check-in shows Done; No answer and Partly rows keep their own badge", () => {
+  const t = patientPage({
+    today: "2026-12-30",
+    patient: {
+      followups: [
+        // Planned row, and a second row for the same check-in that reached them.
+        followup("a", "2026-12-04", "week_6"),
+        followup("b", "2026-12-04", "week_6", { date: "2026-12-05", result: "yes" }),
+        // Planned row whose check-in only got a "No answer": still late.
+        followup("c", "2026-12-01", "month_3"),
+        followup("d", "2026-12-01", "month_3", { date: "2026-12-02", result: "no" }),
+        followup("e", "2026-11-20", "week_2", { date: "2026-11-21", result: "partial" }),
+      ],
+    },
+  });
+  const items = t.timeline.children;
+  const sameDay = items.filter((i) => i.textContent.includes("4 Dec 2026"));
+  assert.deepEqual(sameDay.map(badgeOf).sort(), ["Done", "Reached"]);
+  const planned = sameDay.find((i) => badgeOf(i) === "Done");
+  assert.equal(badgeOf(planned), "Done");
+  assert.match(planned.textContent, /The patient was reached for this check-in\./);
+
+  const late = items.filter((i) => i.textContent.includes("1 Dec 2026"));
+  assert.deepEqual(late.map(badgeOf).sort(), ["Critical", "No answer"]);
+  assert.equal(badgeOf(itemFor(t, "20 Nov 2026", "Week 2")), "Partly reached");
+});
+
+test("patient page 22. the amber banner shows for an active patient with nothing ahead", () => {
+  const banner = (t) => t.document.getElementById("no-upcoming-banner");
+  const past = [followup("a", "2026-12-01", "week_6")];
+
+  // Only past follow-ups: shown. (The default fake patient's are both past too.)
+  assert.equal(banner(patientPage({ patient: { followups: past } })).hidden, false);
+  assert.equal(banner(patientPage()).hidden, false);
+
+  // A follow-up today, or later, with no successful contact: hidden.
+  const today = patientPage({ patient: { followups: [followup("b", TEST_TODAY, "ad_hoc")] } });
+  assert.equal(banner(today).hidden, true);
+  const ahead = [followup("c", "2027-01-10", "month_3", { date: "2026-12-08", result: "no" })];
+  assert.equal(banner(patientPage({ patient: { followups: ahead } })).hidden, true);
+
+  // A future row that already reached them does not count.
+  const reached = [followup("d", "2027-01-10", "month_3", { date: "2026-12-08", result: "yes" })];
+  assert.equal(banner(patientPage({ patient: { followups: reached } })).hidden, false);
+
+  // Not shown for a patient who is not active.
+  const inactive = patientPage({ patient: { status: "inactive", followups: past } });
+  assert.equal(banner(inactive).hidden, true);
+
+  // It has no close button: it stays until the condition changes.
+  const html = fs.readFileSync(path.join(ROOT, "patient.html"), "utf8");
+  const block = html.slice(
+    html.indexOf('id="no-upcoming-banner"'),
+    html.indexOf("</div>", html.indexOf('id="no-upcoming-banner"'))
+  );
+  assert.match(block, /No upcoming follow-ups scheduled\./);
+  assert.doesNotMatch(block, /<button/);
+});
+
+test("patient page 23. planning a follow-up ahead hides the banner straight away", async () => {
+  const t = patientPage();
+  const banner = t.document.getElementById("no-upcoming-banner");
+  assert.equal(banner.hidden, false);
+  const f = form(t);
+  f.date.value = "10/01/2027";
+  f.type.value = "month_3";
+  f.submit();
+  await t.serverSays.ok({ followup_id: "f-new", contact_logged: false });
+  assert.equal(banner.hidden, true);
+});
+
+test("patient page 24. a planned follow-up of the same type within 7 days asks first", async () => {
+  const t = patientPage({
+    patient: { followups: [followup("m3", "2026-12-27", "month_3")] },
+  });
+  const f = form(t);
+  const prompt = t.document.getElementById("duplicate-prompt");
+  f.date.value = "02/01/2027"; // 6 days after the planned one
+  f.type.value = "month_3";
+  f.submit();
+  assert.equal(t.sent.length, 0, "nothing is sent until they choose");
+  assert.equal(prompt.hidden, false);
+  assert.equal(
+    t.document.getElementById("duplicate-prompt-text").textContent,
+    "There's already a Planned Month 3 on 27 Dec 2026. Log this call against that existing " +
+      "follow-up, or add a new one?"
+  );
+
+  // Add as new: the old behaviour, one addFollowup.
+  click(t.document.getElementById("add-as-new-button"));
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.sent[0].action, "addFollowup");
+  assert.equal(t.sent[0].followup.scheduled_date, "2027-01-02");
+  await t.serverSays.ok({ followup_id: "f-new", contact_logged: false });
+  assert.equal(prompt.hidden, true);
+  assert.equal(t.timeline.children.length, 2);
+  assert.equal(t.toast.textContent, "Saved: the follow-up is planned.");
+});
+
+test("patient page 25. Log against existing sends the call for that follow-up and updates it", async () => {
+  const t = patientPage({
+    patient: { followups: [followup("m3", "2026-12-27", "month_3")] },
+  });
+  const f = form(t);
+  f.date.value = "08/12/2026"; // TEST_TODAY, 19 days before: outside the window
+  f.type.value = "month_3";
+  f.submit();
+  assert.equal(t.sent.length, 1, "more than 7 days apart: no question, saved as new");
+  await t.serverSays.ok({ followup_id: "f-other", contact_logged: false });
+
+  f.date.value = "24/12/2026";
+  f.type.value = "month_3";
+  f.submit();
+  const prompt = t.document.getElementById("duplicate-prompt");
+  assert.equal(prompt.hidden, false);
+  // Logging needs a result.
+  click(t.document.getElementById("log-against-button"));
+  assert.equal(t.sent.length, 1);
+  assert.equal(
+    f.error.textContent,
+    "Choose how the contact went to log it against the existing follow-up."
+  );
+
+  f.result.value = "yes";
+  dispatch(f.result, "change");
+  f.notes.value = "Liner fits.";
+  click(t.document.getElementById("log-against-button"));
+  click(t.document.getElementById("log-against-button")); // a second press does nothing
+  assert.equal(t.sent.length, 2);
+  assert.deepEqual(t.sent[1], {
+    action: "logAgainstFollowup",
+    followup_id: "m3",
+    contact: {
+      contact_successful: "yes",
+      contact_attempted_date: TEST_TODAY,
+      contact_method: "phone",
+      notes_free_text: "Liner fits.",
+    },
+  });
+  assert.equal(t.document.getElementById("add-followup-button").disabled, true);
+
+  await t.serverSays.ok({
+    mode: "updated",
+    followup_id: "m3",
+    contact_logged: true,
+    followup: Object.assign(followup("m3", "2026-12-27", "month_3"), {
+      contact_attempted_date: TEST_TODAY,
+      contact_successful: "yes",
+      contact_method: "phone",
+      notes_free_text: "Liner fits.",
+    }),
+  });
+  // Still one row for that check-in, now Reached.
+  const rows = t.timeline.children.filter((i) => i.textContent.includes("27 Dec 2026"));
+  assert.equal(rows.length, 1);
+  assert.equal(badgeOf(rows[0]), "Reached");
+  assert.ok(rows[0].classList.contains("is-new"));
+  assert.equal(prompt.hidden, true);
+  assert.equal(
+    t.toast.textContent,
+    "Saved: the call was logged against the Month 3 on 27 Dec 2026."
+  );
+});
+
+test("patient page 26. no question for another type, a logged row, or a reached check-in", () => {
+  const t = patientPage({
+    patient: {
+      followups: [
+        followup("w6", "2026-12-10", "week_6", { date: "2026-12-10", result: "no" }),
+        followup("m3", "2026-12-12", "month_3"),
+        followup("m3-yes", "2026-12-12", "month_3", { date: "2026-12-12", result: "yes" }),
+      ],
+    },
+  });
+  const f = form(t);
+  const prompt = t.document.getElementById("duplicate-prompt");
+  for (const type of ["week_2", "week_6", "month_3"]) {
+    f.date.value = "11/12/2026";
+    f.type.value = type;
+    f.submit();
+    assert.equal(prompt.hidden, true, type);
+  }
+  assert.equal(t.sent.length, 1, "the first press saved; the rest wait for it");
+});
+
+test("patient page 27. the question closes when the date or type changes", () => {
+  const t = patientPage({ patient: { followups: [followup("m3", "2026-12-10", "month_3")] } });
+  const f = form(t);
+  const prompt = t.document.getElementById("duplicate-prompt");
+  f.type.value = "month_3";
+  f.submit();
+  assert.equal(prompt.hidden, false);
+  f.type.value = "month_6";
+  dispatch(f.type, "change");
+  assert.equal(prompt.hidden, true);
+  f.type.value = "month_3";
+  f.submit();
+  assert.equal(prompt.hidden, false);
+  dispatch(f.date, "input");
+  assert.equal(prompt.hidden, true);
+});
+
+test("patient page 28. Log against existing on a row that got a call meanwhile adds a row", async () => {
+  const t = patientPage({ patient: { followups: [followup("m3", "2026-12-10", "month_3")] } });
+  const f = form(t);
+  f.type.value = "month_3";
+  f.result.value = "partial";
+  f.submit();
+  click(t.document.getElementById("log-against-button"));
+  await t.serverSays.ok({ mode: "added", followup_id: "f-added", contact_logged: true });
+  const rows = t.timeline.children.filter((i) => i.textContent.includes("10 Dec 2026"));
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map(badgeOf).sort(), ["Partly reached", "Planned"]);
+});
+
+test("patient page 29. refused accounts are told who can add them; Last updated in the header", async () => {
+  const t = patientPage();
+  assert.match(t.document.getElementById("last-updated").textContent, /^Last updated: /);
+
+  const { page, document } = loadScripts(["shared.js", "patient.js"], { search: "?id=p1" });
+  page.postToServer = () => {
+    const err = new Error("The Google account x@example.com cannot use this tracker.");
+    err.code = "not_allowed";
+    err.email = "x@example.com";
+    return Promise.reject(err);
+  };
+  await page.loadPatient();
+  const hint = document.getElementById("error-hint");
+  assert.equal(hint.hidden, false);
+  assert.equal(
+    hint.textContent,
+    "If you're a clinic staff member, ask your clinic admin to add your Google account to the " +
+      "Staff tab."
+  );
+  assert.match(document.getElementById("error-message").textContent, /x@example\.com/);
+
+  // Another kind of error has no such line.
+  page.postToServer = () => Promise.reject(new Error("Could not reach the server."));
+  await page.loadPatient();
+  assert.equal(hint.hidden, true);
+  for (const file of ["index.html", "patient.html"]) {
+    const html = fs.readFileSync(path.join(ROOT, file), "utf8");
+    assert.match(html, /id="error-hint"/, file);
+  }
 });

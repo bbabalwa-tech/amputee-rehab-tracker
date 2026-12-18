@@ -24,6 +24,7 @@
 
   --colour-amber: #8a5300;
   --colour-amber-bar: #d08a1e;
+  --colour-amber-soft: #fdf3e1;
   --colour-red: #b3261e;
   --colour-red-bar: #b3261e;
   --colour-dark-red: #6e1410;
@@ -178,6 +179,13 @@ h2 {
 
 .status-title {
   font-weight: 700;
+}
+
+/* The advice line under the error panel's title, for example who can add a
+   Google account to the Staff tab. */
+.status-hint {
+  margin-top: 0.35rem;
+  font-weight: 600;
 }
 
 .button {
@@ -1434,6 +1442,55 @@ h2 {
   white-space: pre-wrap;
   background: var(--colour-page);
   border-radius: var(--radius);
+}
+
+/* "No upcoming follow-ups scheduled": an amber warning at the top of the
+   record. It has no close button, so it shows on every visit until a
+   follow-up is planned. The dark amber text on the pale amber background
+   passes WCAG AA contrast. */
+.upcoming-banner {
+  margin-bottom: 1rem;
+  padding: 0.85rem 1rem;
+  color: var(--colour-amber);
+  background: var(--colour-amber-soft);
+  border: 1px solid var(--colour-amber-bar);
+  border-left: 6px solid var(--colour-amber-bar);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+}
+
+.upcoming-banner p {
+  margin: 0;
+}
+
+.upcoming-banner-title {
+  font-weight: 700;
+}
+
+.upcoming-banner a {
+  color: inherit;
+  font-weight: 600;
+}
+
+/* "There's already a Planned ..." inside the Add a follow-up form. */
+.duplicate-prompt {
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  background: var(--colour-amber-soft);
+  border: 1px solid var(--colour-amber-bar);
+  border-radius: var(--radius);
+  animation: panel-in 180ms var(--ease);
+}
+
+.duplicate-prompt-text {
+  margin: 0 0 0.6rem;
+  font-weight: 600;
+}
+
+.duplicate-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 /* Add a follow-up: a panel at the foot of the history. */

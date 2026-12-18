@@ -26,14 +26,16 @@ Every request is a POST whose body is one JSON object. Every body carries
 Staff tab. Without it nothing is read or written. The `action` field says
 what to do:
 
-| `action`        | What it does                                      | Other fields in the body           | Answer when it works                                   |
-| --------------- | ------------------------------------------------- | ---------------------------------- | ------------------------------------------------------ |
-| `getDashboard`  | Reads the numbers and lists for the dashboard     | none                               | `ok: true` with the counts and patient lists           |
-| `addPatient`    | Adds one row to the **Patients** tab              | `patient`: the patient's fields    | `ok: true` and the new `patient_id`                    |
-| `addFollowup`   | Adds one row to the **Followups** tab             | `followup`: the follow-up's fields | `ok: true`, the new `followup_id` and `contact_logged` |
-| `getPatient`    | Reads one patient and all their follow-ups        | `patient_id`                       | `ok: true` and `patient`, with a `followups` list      |
-| `updatePatient` | Changes some of one patient's details             | `patient_id` and `changes`         | `ok: true`, `changed_fields` and the updated `patient` |
-| (none)          | Same as `addPatient`, so older callers still work | `patient`                          | as for `addPatient`                                    |
+| `action`             | What it does                                      | Other fields in the body           | Answer when it works                                         |
+| -------------------- | ------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------ |
+| `getDashboard`       | Reads the numbers and lists for the dashboard     | none                               | `ok: true` with the counts and patient lists                 |
+| `addPatient`         | Adds one row to the **Patients** tab              | `patient`: the patient's fields    | `ok: true` and the new `patient_id`                          |
+| `addFollowup`        | Adds one row to the **Followups** tab             | `followup`: the follow-up's fields | `ok: true`, the new `followup_id` and `contact_logged`       |
+| `getPatient`         | Reads one patient and all their follow-ups        | `patient_id`                       | `ok: true` and `patient`, with a `followups` list            |
+| `updatePatient`      | Changes some of one patient's details             | `patient_id` and `changes`         | `ok: true`, `changed_fields` and the updated `patient`       |
+| `updateFollowup`     | Changes some of one follow-up's fields            | `followup_id` and `changes`        | `ok: true`, `changed_fields` and the updated `followup`      |
+| `logAgainstFollowup` | Logs a call on an existing planned follow-up      | `followup_id` and `contact`        | `ok: true`, `mode` (`updated` or `added`) and the `followup` |
+| (none)               | Same as `addPatient`, so older callers still work | `patient`                          | as for `addPatient`                                          |
 
 Any other `action` is refused with "Unknown action" and nothing is written.
 
@@ -68,6 +70,33 @@ field. It also sends `addFollowup` from its **Add a follow-up** form.
   changed (not their old or new values).
 - Both go through the same sign-in and Staff tab check as every other
   action. Any active staff member can read and edit any patient.
+
+### `updateFollowup` and `logAgainstFollowup` (Session 11.5)
+
+- **`updateFollowup`** works like `updatePatient`, for one row of the
+  **Followups** tab. `changes` is an object of column names and new
+  values, for example `{"scheduled_date": "2027-01-05"}`. It refuses the
+  whole request, and writes nothing, if any value is wrong: an unknown
+  column, a column the server fills (`followup_id`, `created_at`,
+  `created_by`, `completed_at`, `completed_by`) or `patient_id` (a
+  follow-up can't be moved to another patient), a date that is not
+  `YYYY-MM-DD`, a dropdown value that is not one of the Sheet's choices,
+  an emptied `scheduled_date` or `followup_type`, or a call result with no
+  `contact_attempted_date`. Only the cells that really change are written.
+  When the call details change, `completed_at` and `completed_by` are
+  filled in (or emptied if the result is cleared). Each save adds an
+  `update_followup` row to the **Audit Log** tab naming the fields that
+  changed, never their values.
+- **`logAgainstFollowup`** is what the patient page's **Log against
+  existing** button sends. `contact` holds only call details:
+  `contact_successful` (required), `contact_attempted_date` (today if
+  left out), `contact_method`, the yes/no checks, `action_needed` and
+  `notes_free_text`. If the planned row has no call on it yet, the call is
+  written onto that row and the answer says `mode: "updated"`. If someone
+  logged a call on that row in the meantime, nothing on it is overwritten:
+  a new row is added for the same check-in, like `addFollowup`, and the
+  answer says `mode: "added"`. Notes are added under any notes already on
+  the row, not written over them.
 
 ### The `followup` fields
 
@@ -832,6 +861,75 @@ answer`.
 - **`installDailyScheduleTrigger` says it needs permission:** the
   `appsscript.json` from step 3 was not saved. Paste it again, save, and
   run step 4 again.
+
+## Session 11.5: patient page fixes from the walkthrough
+
+This change:
+
+- shows **Overdue** (more than 7 days late) and **Critical** (more than 21
+  days late) on planned follow-ups on the patient record page, the same
+  rule as the dashboard, and **Done** on a planned row whose check-in was
+  reached on another row
+- asks before adding a follow-up that looks like a duplicate of a planned
+  one (same type, within 7 days either side), with **Log against
+  existing** and **Add as new**
+- shows an amber **No upcoming follow-ups scheduled** banner on an active
+  patient with nothing planned from today on
+- uses the new Critical explanation everywhere, adds a line under the
+  refusal message telling clinic staff to ask their admin, says **Last
+  updated** on both pages, and writes "1 patient" instead of "1 patients"
+- adds two backend actions, `updateFollowup` and `logAgainstFollowup`
+  (see "What this web app accepts" above)
+
+`appsscript.json` did not change, so Google asks for no new permission.
+
+### Deploy order: backend first, then merge
+
+The patient page's **Log against existing** button needs the new backend.
+If you merge first, that button fails with "Unknown action" until the
+backend is redeployed. Nothing is written wrongly either way.
+
+1. Open a private window (**Ctrl+Shift+N**) and sign in to
+   https://script.google.com as blossworkflows@gmail.com only. Open the
+   Apps Script project **Amputee Rehab Tracker Backend**.
+2. In another tab of the same window, open the pull request on GitHub,
+   click **Files changed**, find `backend/Code.gs`, click the three dots
+   (**...**) on its header, choose **View file**, then **Copy raw file**.
+   In the editor's `Code.gs`, press **Ctrl+A**, **Ctrl+V**, then
+   **Ctrl+S**.
+3. Run `testGetDashboardData` from the function menu. The log shows
+   `"ok": true`.
+4. Click **Deploy**, then **Manage deployments**, select the deployment,
+   click the pencil (**Edit**), choose **New version**, type
+   `v8 follow-up edits and patient page fixes`, and click **Deploy**. The
+   URL stays the same.
+5. Back on GitHub, when the **tests** and **lint** checks are green, click
+   **Merge pull request**.
+6. Wait two minutes, then check the page as below.
+
+### Checking it
+
+1. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a
+   private window, press **Ctrl+Shift+R**, and sign in. The header says
+   **Last updated**.
+2. Open Johannes van Wyk's record. The amber **No upcoming follow-ups
+   scheduled** banner is at the top, with no close button.
+3. Open Lindiwe's record. Her un-called planned follow-up shows
+   **Overdue** or **Critical** (with the **i**) instead of **Planned**,
+   depending on how many days late it is.
+4. Open Ayanda's record and use **Add a follow-up** for a Month 3 within 7
+   days of the planned Month 3. The prompt "There's already a Planned
+   Month 3 on ..." appears. Choose a result, then **Log against
+   existing**: the planned row turns into the logged call, and no second
+   Month 3 appears.
+5. On the **Audit Log** tab of the Sheet **Amputee Rehab Tracker - Demo
+   Clinic**, the newest row is `update_followup`, naming the fields that
+   changed and no values.
+6. In a private window signed in as an account that is not on the
+   **Staff** tab, the refusal now has a second line telling clinic staff
+   to ask their clinic admin.
+7. The next morning, the newest `schedule_run` row on the **Audit Log**
+   tab says "1 patient" or "N patients" correctly.
 
 ## Adding and removing staff
 

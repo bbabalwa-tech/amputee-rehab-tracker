@@ -401,7 +401,7 @@ test("schedule 17. a patient whose missing follow-ups are all long past gets non
   assert.equal(result.left_out_past_due, 5);
   assert.equal(
     code.tabs["Audit Log"].rows[1][5],
-    "'scheduleFollowups (Demo Clinic): scheduled 5 new follow-ups for 1 patients, " +
+    "'scheduleFollowups (Demo Clinic): scheduled 5 new follow-ups for 1 patient, " +
       "skipped 0 patients, left out 5 follow-ups more than 30 days past due"
   );
 });

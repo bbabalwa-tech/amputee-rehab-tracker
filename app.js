@@ -32,7 +32,6 @@
  *   search and filter     applyFilters() hides table rows that don't match
  *   detail panel          togglePanel() opens and closes the list under the tiles
  *   logging a call        openCallPrompt() asks the question, saveCall() saves the answer
- *   info tips             makeInfoTip() builds the small "i" that explains "critical"
  *   format and helper functions
  *
  * shared.js is loaded before this file. It holds what this page shares with
@@ -89,19 +88,9 @@ const CALL_ANSWERS = [
   },
 ];
 
-// A follow-up is critical when it is more than this many days late with no
-// successful contact. The server decides which rows are critical; this copy
-// is only for the words below. It must equal DASHBOARD.CRITICAL_AFTER_DAYS in
-// backend/Code.gs (a test in backend/tests/config.test.js checks).
-const CRITICAL_AFTER_DAYS = 21;
-
-// What the small "i" beside the critical count and the Critical badge says.
-const CRITICAL_EXPLANATION =
-  "More than " +
-  CRITICAL_AFTER_DAYS +
-  " days without successful contact. The Eastern Cape 2025 study found most " +
-  "prosthesis abandonment came from poor socket fit and damaged parts, which " +
-  "regular contact can catch early.";
+// CRITICAL_AFTER_DAYS and CRITICAL_EXPLANATION (what the small "i" beside the
+// critical count and the Critical badge says) are in shared.js, because the
+// patient page's Critical badge uses them too.
 
 // The label and colour for each status in the table. The class names match
 // the .badge-... rules in style.css.
@@ -132,10 +121,6 @@ let openPanel = null;
 let callPrompt = null;
 
 let searchTimer = null;
-
-// The info tips (see makeInfoTip) whose explanation is showing right now.
-const shownInfoTips = new Set();
-let infoTipCount = 0; // gives each tip's text its own id
 
 // ---------------------------------------------------------------------------
 // 2. Start up
@@ -357,9 +342,7 @@ function setUpDashboardControls() {
   // click is skipped.
   document.addEventListener("click", (event) => {
     // A tap anywhere else closes an info tip opened by a tap.
-    shownInfoTips.forEach((tip) => {
-      if (!tip.contains(event.target)) hideInfoTip(tip);
-    });
+    hideInfoTipsOutside(event.target);
     if (!callPrompt || event === callPrompt.openedBy) return;
     if (callPrompt.element.contains(event.target)) return;
     cancelCallPrompt(false);
@@ -367,10 +350,7 @@ function setUpDashboardControls() {
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     // Escape closes an open info tip first, and only that.
-    if (shownInfoTips.size > 0) {
-      shownInfoTips.forEach(hideInfoTip);
-      return;
-    }
+    if (hideShownInfoTips()) return;
     if (!callPrompt) return;
     // Only send focus back to the row's Log call button if it was in the
     // question (or nowhere). If the person had moved on, leave it there.
@@ -511,8 +491,13 @@ function renderPanel(name) {
     setText("detail-intro", panel.empty);
     return;
   }
+  const shown = panel.rows.length;
   const shownNote =
-    panel.total > panel.rows.length ? " The " + panel.rows.length + " most urgent are listed." : "";
+    panel.total > shown
+      ? shown === 1
+        ? " The most urgent is listed."
+        : " The " + shown + " most urgent are listed."
+      : "";
   setText("detail-intro", plural(panel.total, "follow-up") + "." + shownNote);
   panel.rows.forEach((row) => list.appendChild(makePanelItem(row, panel.when(row))));
 }
@@ -789,62 +774,7 @@ function makeStatusBadge(status) {
   const style = STATUS_BADGES[status] || STATUS_BADGES.overdue;
   badge.className = "badge " + style.className;
   badge.textContent = style.label;
-  if (status !== "critical") return badge;
-
-  const wrapper = document.createElement("span");
-  wrapper.className = "status-with-tip";
-  wrapper.append(badge, makeInfoTip("What critical means", CRITICAL_EXPLANATION));
-  return wrapper;
-}
-
-/**
- * A small round "i" button with a short explanation (a tooltip) that shows
- * while the mouse is over it, while it has keyboard focus, or after a tap on
- * a phone. Escape, or a tap anywhere else, hides it again.
- *
- * The explanation stays on the page all the time, linked to the button with
- * aria-describedby, so a screen reader reads it out with the button; the CSS
- * only hides and shows it for sighted people. The mouse can move from the
- * button onto the explanation without it closing, so it can be read at any
- * zoom (WCAG 1.4.13, content on hover or focus).
- */
-function makeInfoTip(label, text) {
-  infoTipCount++;
-  const tip = document.createElement("span");
-  tip.className = "info-tip";
-
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "info-tip-button";
-  button.textContent = "i";
-  button.setAttribute("aria-label", label);
-
-  const explanation = document.createElement("span");
-  explanation.className = "info-tip-text";
-  explanation.id = "info-tip-" + infoTipCount;
-  explanation.setAttribute("role", "tooltip");
-  explanation.textContent = text;
-  button.setAttribute("aria-describedby", explanation.id);
-
-  tip.append(button, explanation);
-  tip.addEventListener("mouseenter", () => showInfoTip(tip));
-  tip.addEventListener("mouseleave", () => {
-    if (!tip.contains(document.activeElement)) hideInfoTip(tip);
-  });
-  button.addEventListener("focus", () => showInfoTip(tip));
-  button.addEventListener("blur", () => hideInfoTip(tip));
-  button.addEventListener("click", () => showInfoTip(tip)); // a tap on a phone
-  return tip;
-}
-
-function showInfoTip(tip) {
-  tip.classList.add("is-shown");
-  shownInfoTips.add(tip);
-}
-
-function hideInfoTip(tip) {
-  tip.classList.remove("is-shown");
-  shownInfoTips.delete(tip);
+  return status === "critical" ? makeCriticalBadge(badge) : badge;
 }
 
 // ---------------------------------------------------------------------------
