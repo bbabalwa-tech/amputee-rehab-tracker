@@ -7,7 +7,8 @@
  * the dashboard numbers and lists. The page fills in the five tiles and the
  * "Patients needing contact" table. The table lists every follow-up that is
  * late, then every follow-up due in the next 7 days:
- *   more than 7 days late   badge "Overdue" (red) or "In trouble" (dark red)
+ *   more than 7 days late   badge "Overdue" (red) or "Critical" (dark red, more than
+ *                           21 days late, with a small "i" that explains why)
  *   1 to 7 days late        badge "Recently due" (amber)
  *   due today to 7 days on  badge "Due soon" (blue)
  * The due soon rows are there so a call can be logged on or before its date,
@@ -31,6 +32,7 @@
  *   search and filter     applyFilters() hides table rows that don't match
  *   detail panel          togglePanel() opens and closes the list under the tiles
  *   logging a call        openCallPrompt() asks the question, saveCall() saves the answer
+ *   info tips             makeInfoTip() builds the small "i" that explains "critical"
  *   format and helper functions
  *
  * shared.js is loaded before this file. It holds what this page shares with
@@ -87,10 +89,24 @@ const CALL_ANSWERS = [
   },
 ];
 
+// A follow-up is critical when it is more than this many days late with no
+// successful contact. The server decides which rows are critical; this copy
+// is only for the words below. It must equal DASHBOARD.CRITICAL_AFTER_DAYS in
+// backend/Code.gs (a test in backend/tests/config.test.js checks).
+const CRITICAL_AFTER_DAYS = 21;
+
+// What the small "i" beside the critical count and the Critical badge says.
+const CRITICAL_EXPLANATION =
+  "More than " +
+  CRITICAL_AFTER_DAYS +
+  " days without successful contact. The Eastern Cape 2025 study found most " +
+  "prosthesis abandonment came from poor socket fit and damaged parts, which " +
+  "regular contact can catch early.";
+
 // The label and colour for each status in the table. The class names match
 // the .badge-... rules in style.css.
 const STATUS_BADGES = {
-  in_trouble: { label: "In trouble", className: "badge-in-trouble" }, // dark red, more than 21 days late
+  critical: { label: "Critical", className: "badge-critical" }, // dark red, more than 21 days late
   overdue: { label: "Overdue", className: "badge-overdue" }, // red, 8 to 21 days late
   recently_due: { label: "Recently due", className: "badge-recently-due" }, // amber, 1 to 7 days late
   due_soon: { label: "Due soon", className: "badge-due-soon" }, // calm blue, due today to 7 days ahead
@@ -116,6 +132,10 @@ let openPanel = null;
 let callPrompt = null;
 
 let searchTimer = null;
+
+// The info tips (see makeInfoTip) whose explanation is showing right now.
+const shownInfoTips = new Set();
+let infoTipCount = 0; // gives each tip's text its own id
 
 // ---------------------------------------------------------------------------
 // 2. Start up
@@ -170,7 +190,12 @@ function renderDashboard(data) {
   setText("due-soon-count", data.due_soon);
   setText("recently-due-count", countOrNoData(data.recently_due));
   setText("overdue-count", data.overdue_count);
-  setText("in-trouble-note", data.in_trouble_count + " in trouble");
+  // An older web app (before Session 10) sends no critical_count; the note
+  // then stays empty instead of saying "undefined critical".
+  setText(
+    "critical-note",
+    typeof data.critical_count === "number" ? data.critical_count + " critical" : ""
+  );
 
   const rate = data.contact_success_rate_30d;
   setText("success-rate", rate === null ? "No data" : rate + "%");
@@ -194,7 +219,7 @@ function renderDashboard(data) {
  * first. Each row gets two fields the table reads:
  *   days_late  how many days ago the follow-up was due. 0 means due today,
  *              and a negative number means not due yet (-3 is "due in 3 days")
- *   status     "in_trouble", "overdue", "recently_due" or "due_soon" (picks the badge)
+ *   status     "critical", "overdue", "recently_due" or "due_soon" (picks the badge)
  *
  * The server sends three lists, each already sorted:
  *   overdue_patients        more than 7 days late, most late first
@@ -310,6 +335,12 @@ function setUpDashboardControls() {
   });
   document.getElementById("practitioner-filter").addEventListener("change", applyFilters);
 
+  // The "i" on the overdue tile. It sits beside the tile button, not inside
+  // it, because a button inside a button is not allowed in HTML.
+  document
+    .getElementById("critical-tile-tip")
+    .appendChild(makeInfoTip("What critical means", CRITICAL_EXPLANATION));
+
   // Tiles are real buttons, so Enter and Space already press them.
   document.querySelectorAll(".tile-button").forEach((tile) => {
     tile.addEventListener("click", () => togglePanel(tile.dataset.panel));
@@ -325,12 +356,22 @@ function setUpDashboardControls() {
   // this listener too, after the Log call button has handled it, so that one
   // click is skipped.
   document.addEventListener("click", (event) => {
+    // A tap anywhere else closes an info tip opened by a tap.
+    shownInfoTips.forEach((tip) => {
+      if (!tip.contains(event.target)) hideInfoTip(tip);
+    });
     if (!callPrompt || event === callPrompt.openedBy) return;
     if (callPrompt.element.contains(event.target)) return;
     cancelCallPrompt(false);
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !callPrompt) return;
+    if (event.key !== "Escape") return;
+    // Escape closes an open info tip first, and only that.
+    if (shownInfoTips.size > 0) {
+      shownInfoTips.forEach(hideInfoTip);
+      return;
+    }
+    if (!callPrompt) return;
     // Only send focus back to the row's Log call button if it was in the
     // question (or nowhere). If the person had moved on, leave it there.
     const focused = document.activeElement;
@@ -454,8 +495,7 @@ function renderPanel(name) {
       title: "More than 7 days late",
       rows: data.overdue_patients,
       total: data.overdue_count,
-      when: (row) =>
-        describeWhen(row.days_overdue) + (row.tier === "in_trouble" ? ", in trouble" : ""),
+      when: (row) => describeWhen(row.days_overdue) + (row.tier === "critical" ? ", critical" : ""),
       empty: "No overdue patients. Well done.",
     },
   };
@@ -740,13 +780,71 @@ function makePatientLink(row) {
   return link;
 }
 
-/** A coloured label for a table row's status, for example "Recently due" in amber. */
+/**
+ * A coloured label for a table row's status, for example "Recently due" in
+ * amber. A Critical badge comes with an info tip saying what critical means.
+ */
 function makeStatusBadge(status) {
   const badge = document.createElement("span");
   const style = STATUS_BADGES[status] || STATUS_BADGES.overdue;
   badge.className = "badge " + style.className;
   badge.textContent = style.label;
-  return badge;
+  if (status !== "critical") return badge;
+
+  const wrapper = document.createElement("span");
+  wrapper.className = "status-with-tip";
+  wrapper.append(badge, makeInfoTip("What critical means", CRITICAL_EXPLANATION));
+  return wrapper;
+}
+
+/**
+ * A small round "i" button with a short explanation (a tooltip) that shows
+ * while the mouse is over it, while it has keyboard focus, or after a tap on
+ * a phone. Escape, or a tap anywhere else, hides it again.
+ *
+ * The explanation stays on the page all the time, linked to the button with
+ * aria-describedby, so a screen reader reads it out with the button; the CSS
+ * only hides and shows it for sighted people. The mouse can move from the
+ * button onto the explanation without it closing, so it can be read at any
+ * zoom (WCAG 1.4.13, content on hover or focus).
+ */
+function makeInfoTip(label, text) {
+  infoTipCount++;
+  const tip = document.createElement("span");
+  tip.className = "info-tip";
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "info-tip-button";
+  button.textContent = "i";
+  button.setAttribute("aria-label", label);
+
+  const explanation = document.createElement("span");
+  explanation.className = "info-tip-text";
+  explanation.id = "info-tip-" + infoTipCount;
+  explanation.setAttribute("role", "tooltip");
+  explanation.textContent = text;
+  button.setAttribute("aria-describedby", explanation.id);
+
+  tip.append(button, explanation);
+  tip.addEventListener("mouseenter", () => showInfoTip(tip));
+  tip.addEventListener("mouseleave", () => {
+    if (!tip.contains(document.activeElement)) hideInfoTip(tip);
+  });
+  button.addEventListener("focus", () => showInfoTip(tip));
+  button.addEventListener("blur", () => hideInfoTip(tip));
+  button.addEventListener("click", () => showInfoTip(tip)); // a tap on a phone
+  return tip;
+}
+
+function showInfoTip(tip) {
+  tip.classList.add("is-shown");
+  shownInfoTips.add(tip);
+}
+
+function hideInfoTip(tip) {
+  tip.classList.remove("is-shown");
+  shownInfoTips.delete(tip);
 }
 
 // ---------------------------------------------------------------------------

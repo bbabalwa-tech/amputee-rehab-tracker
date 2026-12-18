@@ -356,6 +356,90 @@ h2 {
   font-weight: 600;
 }
 
+/* A tile with an info tip in its top right corner. The tip sits beside the
+   tile button in the HTML (a button can't hold another button) and is placed
+   over the button's corner here. */
+.tile-item {
+  position: relative;
+}
+
+.tile-corner-tip {
+  position: absolute;
+  top: calc(6px + 0.75rem); /* below the tile's coloured top bar */
+  right: 0.75rem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Info tips: a small round "i" with a short explanation that shows on  */
+/* hover, keyboard focus or a tap (see makeInfoTip in app.js).          */
+/* ------------------------------------------------------------------ */
+.info-tip {
+  position: relative;
+  display: inline-flex;
+}
+
+.info-tip-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem; /* 24px: big enough to tap */
+  height: 1.5rem;
+  padding: 0;
+  font:
+    italic 700 0.875rem/1 Georgia,
+    "Times New Roman",
+    serif;
+  color: var(--colour-header);
+  background: var(--colour-surface);
+  border: 2px solid var(--colour-header);
+  border-radius: 50%;
+  cursor: help;
+}
+
+.info-tip-button:hover,
+.info-tip.is-shown .info-tip-button {
+  color: var(--colour-header-text);
+  background: var(--colour-header);
+}
+
+/* The explanation. Hidden with visibility, not display, so a screen reader
+   still finds it through the button's aria-describedby. */
+.info-tip-text {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 5;
+  width: max-content;
+  max-width: min(18rem, 80vw);
+  padding: 0.6rem 0.75rem;
+  font-size: 0.875rem;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  color: var(--colour-header-text);
+  background: var(--colour-header);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-float);
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--speed) var(--ease),
+    transform var(--speed) var(--ease),
+    visibility 0s linear var(--speed);
+}
+
+.info-tip.is-shown .info-tip-text {
+  visibility: visible;
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--speed) var(--ease),
+    transform var(--speed) var(--ease);
+}
+
 /* The tone classes set the colour of the top bar and the big number. */
 .tone-neutral {
   border-top-color: var(--colour-text-muted);
@@ -526,8 +610,16 @@ h2 {
   background: var(--colour-red);
 }
 
-.badge-in-trouble {
+/* More than 21 days late with no successful contact. */
+.badge-critical {
   background: var(--colour-dark-red);
+}
+
+/* A Critical badge with its "i" beside it. */
+.status-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
 }
 
 /* 1 to 7 days late. The darker amber keeps the white text easy to read. */

@@ -342,9 +342,9 @@ the tiles read, left to right:
 
 | Dates (2026) | Active | Due in next 7 days | Recently due | More than 7 days late | Success rate | Table rows |
 | ------------ | ------ | ------------------ | ------------ | --------------------- | ------------ | ---------- |
-| 18 to 21 Dec | 11     | 1                  | 1            | 6 (6 in trouble)      | 100%         | 7          |
-| 22 to 23 Dec | 11     | 0                  | 1            | 7 (6 in trouble)      | 100%         | 8          |
-| 24 to 28 Dec | 11     | 0                  | 1            | 7 (6 in trouble)      | No data      | 8          |
+| 18 to 21 Dec | 11     | 1                  | 1            | 6 (6 critical)        | 100%         | 7          |
+| 22 to 23 Dec | 11     | 0                  | 1            | 7 (6 critical)        | 100%         | 8          |
+| 24 to 28 Dec | 11     | 0                  | 1            | 7 (6 critical)        | No data      | 8          |
 
 On 18 to 21 Dec the recently due follow-up is DEMO Themba Nkosi's week 2
 call, scheduled 14 Dec. On 22 Dec it becomes more than 7 days late and its
@@ -462,7 +462,15 @@ skipped, so a second run reports `changed: 0`.
    function again.
 6. Run both functions once more. Both should report `changed: 0`. That
    proves every date was converted.
-7. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**. On the
+7. Added in Session 10: choose `migrateAuditLogTimestamps` and click
+   **Run**. It does the same for the **Audit Log** tab's `timestamp`
+   column, whose older rows (written before Session 8) still hold the time
+   as text such as `2026-12-17T18:22:40.482Z`. The log line starts
+   `Audit Log: changed`. With the Demo Clinic data, 14 cells change (the
+   rows from 17 Dec 20:22 to 18 Dec 03:45). Run it once more: it reports
+   `changed: 0`. Each moment stays exactly the same; only the cell type
+   changes, so the log sorts and filters by time.
+8. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**. On the
    **Patients** tab, `date_of_birth`, `amputation_date`, `assessment_date`,
    `fitting_date` and `consent_signed_date` show as dd/mm/yyyy (for example
    `24/07/2025`), and `created_at` and `updated_at` show the date and time.
@@ -685,6 +693,137 @@ them with "Unknown action".
   dashboard:** the browser blocks storage for the site (for example a
   strict privacy setting). Sign in again on the patient page; it still
   works, it just asks once per page.
+
+## Session 10: daily scheduling, the Critical label and Audit Log cleanup
+
+This change has three parts:
+
+- a daily job, `scheduleFollowups`, that adds each active patient's five
+  standard follow-ups (week 2, week 6, month 3, month 6, year 1) from their
+  `fitting_date`, so a new patient's follow-ups reach the dashboard by the
+  next morning
+- the label for follow-ups more than 21 days late is now **critical**
+  everywhere: the overdue tile says "4 critical" (the number is live), and
+  the table badge says **Critical**, each with a small **i** that explains
+  what critical means
+- the Audit Log's older text timestamps get converted to real dates, and a
+  No answer or Partly call is no longer written as a "completed contact"
+
+`appsscript.json` changed: it asks for one new permission,
+`script.scriptapp`, which lets the project install its own daily trigger.
+Google shows it as **Allow this application to run when you are not
+present**.
+
+### Deploy order: backend first, then merge
+
+The page and the backend now use new names (`critical_count`,
+`critical_patients`, tier `critical`). GitHub Pages publishes the page a
+minute or two after the merge, so **redeploy the backend before you merge**,
+copying the files from the pull request's branch. If the two are out of
+step for a while, the dashboard still loads, but:
+
+- new backend, old page (between the redeploy and the merge): the overdue
+  tile shows the old label with "undefined" in front of it, and critical rows show the red
+  **Overdue** badge
+- old backend, new page (if you merge first): the critical note on the
+  tile is empty and critical rows show the red **Overdue** badge, with no
+  **i**
+
+Nothing is written wrongly in either case; it only looks wrong until both
+are updated.
+
+1. Open a private window (**Ctrl+Shift+N**) and sign in to
+   https://script.google.com as blossworkflows@gmail.com only. Open the
+   Apps Script project **Amputee Rehab Tracker Backend**.
+2. In another tab of the same window, open the pull request on GitHub,
+   click **Files changed**, find `backend/Code.gs`, click the three dots
+   (**...**) on its header, choose **View file**, then **Copy raw file**.
+   In the editor's `Code.gs`, press **Ctrl+A**, **Ctrl+V**, then
+   **Ctrl+S**.
+3. Do the same for `backend/appsscript.json` into the editor's
+   `appsscript.json`.
+4. Run `testGetDashboardData` from the function menu. Google asks for the
+   new permission: click **Review permissions**, choose
+   blossworkflows@gmail.com, tick every box, and click **Allow**. The log
+   shows `"ok": true` and `"critical_count"`.
+5. Run `migrateAuditLogTimestamps` (see step 7 of "Run the date migration
+   once after this deploy" above). Expect `changed: 14`, then `changed: 0`
+   on a second run.
+6. Follow "Installing the daily scheduling trigger" below.
+7. Click **Deploy**, then **Manage deployments**, select the deployment,
+   click the pencil (**Edit**), choose **New version**, type
+   `v7 daily scheduling and critical`, and click **Deploy**. The URL stays
+   the same.
+8. Back on GitHub, when the **tests** and **lint** checks are green, click
+   **Merge pull request**.
+9. Wait two minutes, then check the page as in "Checking it" below.
+
+### Installing the daily scheduling trigger
+
+1. In the Apps Script editor, choose `scheduleFollowups` in the function
+   menu and click **Run**. This first run catches up the backlog for the
+   patients already on the Patients tab. The log ends with a line like
+   `scheduleFollowups (Demo Clinic): scheduled 30 new follow-ups for 11
+patients, skipped 1 patients (1 no status)`. (The skipped one is
+   **TEST Web Patient**, which has no status and no `fitting_date`.)
+2. Run `scheduleFollowups` once more. It now says `scheduled 0 new
+follow-ups for 0 patients`. That proves it never adds a follow-up twice.
+3. Choose `installDailyScheduleTrigger` and click **Run**. The log says
+   `Installed: scheduleFollowups runs every day between 6:00 and 7:00
+(Africa/Johannesburg).`
+4. Click the clock icon (**Triggers**) in the left sidebar. There is one
+   trigger: function `scheduleFollowups`, event **Time-based**, **Day
+   timer**, **6am to 7am**.
+
+Good to know:
+
+- Google picks the exact minute inside that hour, so the run can happen
+  any time from 06:00 to 07:00.
+- The trigger runs whatever code is **saved** in the editor, not the
+  deployed version. Save only finished code in the editor.
+- If a run fails, Google emails blossworkflows@gmail.com (by default once
+  a day). Each successful run writes one `schedule_run` row to the Audit
+  Log, so a missing row on a morning means it did not run.
+- To stop it, run `removeDailyScheduleTrigger`. Running
+  `installDailyScheduleTrigger` again is safe: it replaces the old trigger
+  instead of adding a second one.
+- A patient is scheduled from their `fitting_date`. Changing the
+  `fitting_date` later does not move follow-ups that already exist; fix
+  those rows by hand.
+
+### Checking it
+
+1. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**, tab
+   **Followups**. The new rows are at the bottom of the Table, inside the
+   coloured Table area, with a `followup_id`, `patient_id`,
+   `scheduled_date` and `followup_type` and nothing else filled in.
+2. On the **Audit Log** tab, the newest rows are `schedule_run` rows, and
+   the `timestamp` column shows a date and time on every row, including the
+   oldest ones.
+3. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a private
+   window, press **Ctrl+Shift+R**, and sign in. The **More than 7 days
+   late** tile says "N critical" (on 18 Dec, after the catch-up run: 9 late,
+   7 critical). The old label is gone from the page.
+4. Point at the **i** in the tile's top right corner: the explanation
+   appears. Move the mouse onto the explanation: it stays. Press **Tab**
+   until the **i** is outlined: it appears; press **Escape**: it goes.
+5. In the table, critical rows have a dark red **Critical** badge with the
+   same **i** beside it.
+6. Log a call as **No answer** on any row. On the **Audit Log** tab, the
+   new `create_followup` row ends with `logged as an attempted contact, no
+answer`.
+
+### If something goes wrong
+
+- **The tile says "undefined" followed by the old label:** the backend is on v7 but the
+  page has not updated yet. Merge the pull request, wait two minutes, and
+  press **Ctrl+Shift+R**.
+- **The tile has no critical note and there is no i on the badges:** the
+  page is new but the backend is not. Check **Manage deployments** shows
+  `v7 daily scheduling and critical`.
+- **`installDailyScheduleTrigger` says it needs permission:** the
+  `appsscript.json` from step 3 was not saved. Paste it again, save, and
+  run step 4 again.
 
 ## Adding and removing staff
 

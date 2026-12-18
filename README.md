@@ -53,7 +53,7 @@ Built so far:
   recently due (1 to 7 days late), more than 7 days late, 30-day contact
   success rate) and a table of patients needing contact, most urgent first.
   The table lists every late follow-up, more than 7 days late (red
-  **Overdue** or dark red **In trouble** badge) and 1 to 7 days late (amber
+  **Overdue** or dark red **Critical** badge) and 1 to 7 days late (amber
   **Recently due** badge), then every follow-up due in the next 7 days (blue
   **Due soon** badge), so a call can be logged before it is late.
 - Continuous integration (CI): GitHub runs the tests, the linter and the
@@ -79,13 +79,18 @@ Built so far:
   dropdowns, dd/mm/yyyy dates and checks before saving) and add a
   follow-up from the same page. Opening a record and every edit are
   written to the Audit Log. 117 offline tests in all.
+- Daily scheduling trigger live: follow-ups auto-generate from
+  fitting_date for every active patient. Each morning a job adds the week
+  2, week 6, month 3, month 6 and year 1 follow-ups a patient does not
+  have yet, and writes one summary row to the Audit Log.
+- Critical tier replaces the old label for the same rows everywhere: more than
+  21 days late with no successful contact, shown with a small **i** that
+  explains why it matters. 140 offline tests in all.
 
 Coming next:
 
 - Follow-up form: log the full result of each call or visit (socket fit,
   pain, skin, action needed). The table buttons already log the basic call.
-- Scheduling trigger: a daily job that creates each patient's week 2, week 6,
-  month 3, month 6 and year 1 follow-ups from their fitting date.
 
 The full V1 plan is in the
 [V1 build spec](https://claude.ai/artifact/Fm5Bq1CFFaVpWYRzLkySze).

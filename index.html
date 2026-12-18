@@ -89,7 +89,7 @@
                 <span class="tile-hint" aria-hidden="true">Show who</span>
               </button>
             </li>
-            <li>
+            <li class="tile-item">
               <button
                 type="button"
                 class="tile tile-button tone-red"
@@ -99,9 +99,11 @@
               >
                 <span class="tile-number" id="overdue-count"></span>
                 <span class="tile-label">More than 7 days late</span>
-                <span class="tile-note" id="in-trouble-note"></span>
+                <span class="tile-note" id="critical-note"></span>
                 <span class="tile-hint" aria-hidden="true">Show who</span>
               </button>
+              <!-- The "i" that explains "critical"; app.js puts it here. -->
+              <span class="tile-corner-tip" id="critical-tile-tip"></span>
             </li>
             <li>
               <button

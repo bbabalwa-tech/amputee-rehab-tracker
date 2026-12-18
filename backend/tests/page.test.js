@@ -17,7 +17,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { makeDocument, click, pressKey } = require("./fake-dom");
+const { makeDocument, dispatch, click, pressKey } = require("./fake-dom");
 
 const SHARED_PATH = path.join(__dirname, "..", "..", "shared.js");
 const APP_PATH = path.join(__dirname, "..", "..", "app.js");
@@ -83,7 +83,7 @@ function serverRow(name, extra) {
 test("page 1. contact table: late rows first, then due soon rows, sorted most urgent first", () => {
   const rows = page.contactTableRows({
     overdue_patients: [
-      serverRow("Bongi", { days_overdue: 30, tier: "in_trouble" }),
+      serverRow("Bongi", { days_overdue: 30, tier: "critical" }),
       serverRow("Alice", { days_overdue: 9, tier: "overdue" }),
     ],
     recently_due_patients: [serverRow("Thabo", { days_late: 4 })],
@@ -95,7 +95,7 @@ test("page 1. contact table: late rows first, then due soon rows, sorted most ur
   assert.deepEqual(
     plain(rows).map((r) => [r.full_name, r.days_late, r.status]),
     [
-      ["Bongi", 30, "in_trouble"],
+      ["Bongi", 30, "critical"],
       ["Alice", 9, "overdue"],
       ["Thabo", 4, "recently_due"],
       ["Grace", 0, "due_soon"],
@@ -137,7 +137,7 @@ test("page 4. the When column reads in words, late or not yet due", () => {
 
 test("page 5. every status the table can show has a badge", () => {
   const badges = plain(vm.runInContext("STATUS_BADGES", page));
-  ["in_trouble", "overdue", "recently_due", "due_soon"].forEach((status) => {
+  ["critical", "overdue", "recently_due", "due_soon"].forEach((status) => {
     assert.ok(badges[status], "no badge for " + status);
   });
   assert.deepEqual(badges.due_soon, { label: "Due soon", className: "badge-due-soon" });
@@ -153,7 +153,7 @@ test("page 5. every status the table can show has a badge", () => {
 /** Three rows like today's demo data: one late, one recently due, one due soon. */
 function demoRows() {
   return {
-    overdue_patients: [serverRow("DEMO Ayanda Mthembu", { days_overdue: 30, tier: "in_trouble" })],
+    overdue_patients: [serverRow("DEMO Ayanda Mthembu", { days_overdue: 30, tier: "critical" })],
     recently_due_patients: [serverRow("DEMO Themba Nkosi", { days_late: 3 })],
     due_soon_patients: [serverRow("DEMO Grace Adams", { days_until: 2 })],
   };
@@ -206,18 +206,21 @@ function answerButton(prompt, label) {
   return prompt.querySelectorAll("button").find((b) => b.textContent === label);
 }
 
-test("page 6. each row has one neutral Log call button and nothing else to press", () => {
+test("page 6. each row has one neutral Log call button and no other action to press", () => {
   const t = tablePage();
   assert.equal(t.rows().length, 3);
   t.rows().forEach((tr) => {
-    const buttons = tr.querySelectorAll("button");
+    // The "i" beside a Critical badge only explains; it saves nothing.
+    const buttons = tr
+      .querySelectorAll("button")
+      .filter((b) => !b.classList.contains("info-tip-button"));
     assert.equal(buttons.length, 1);
     assert.equal(buttons[0].textContent, "Log call");
     assert.ok(buttons[0].classList.contains("log-call-button"));
     assert.ok(!buttons[0].classList.contains("action-called"), "no green Called style");
   });
   assert.equal(
-    t.rows()[0].querySelector("button").getAttribute("aria-label"),
+    t.rows()[0].querySelector(".log-call-button").getAttribute("aria-label"),
     "Log call for DEMO Ayanda Mthembu"
   );
 });
@@ -450,4 +453,96 @@ test("page 19. the old green and amber button styles are gone and buttons are th
   const actionButton = /\.action-button\s*\{([^}]*)\}/.exec(css)[1];
   assert.match(actionButton, /min-height:\s*2\.75rem/); // 44px
   assert.doesNotMatch(actionButton, /green/);
+});
+
+// ---------------------------------------------------------------------------
+// The Critical label and its info tip
+// ---------------------------------------------------------------------------
+
+/** The info tip in the first table row (Ayanda, 30 days late: critical). */
+function criticalRowTip(t) {
+  return t.rows()[0].querySelector(".info-tip");
+}
+
+test("page 20. a Critical row has an info tip that explains it; other rows have none", () => {
+  const t = tablePage();
+  const badge = t.rows()[0].querySelector(".badge");
+  assert.equal(badge.textContent, "Critical");
+  assert.equal(badge.className, "badge badge-critical");
+  assert.equal(t.rows()[1].querySelector(".info-tip"), null, "recently due row");
+  assert.equal(t.rows()[2].querySelector(".info-tip"), null, "due soon row");
+
+  const tip = criticalRowTip(t);
+  const button = tip.querySelector(".info-tip-button");
+  const text = tip.querySelector(".info-tip-text");
+  assert.equal(button.tagName, "BUTTON", "a real button, so the keyboard can reach it");
+  assert.equal(button.getAttribute("aria-label"), "What critical means");
+  assert.equal(button.getAttribute("aria-describedby"), text.id);
+  assert.equal(text.getAttribute("role"), "tooltip");
+  assert.match(text.textContent, /^More than 21 days without successful contact\. /);
+  assert.match(text.textContent, /Eastern Cape 2025 study/);
+  assert.doesNotMatch(text.textContent, /[\u2013\u2014]/, "no en or em dashes");
+
+  // The overdue tile gets the same tip, beside the tile button.
+  const tileTip = t.document.getElementById("critical-tile-tip").querySelector(".info-tip");
+  assert.ok(tileTip, "the overdue tile has an info tip");
+  assert.equal(tileTip.querySelector(".info-tip-text").textContent, text.textContent);
+});
+
+test("page 21. the tip shows on hover, focus or tap, and Escape or a tap elsewhere hides it", () => {
+  const t = tablePage();
+  const tip = criticalRowTip(t);
+  const button = tip.querySelector(".info-tip-button");
+  const shown = () => tip.classList.contains("is-shown");
+
+  dispatch(tip, "mouseenter");
+  assert.ok(shown(), "hover shows it");
+  dispatch(tip, "mouseleave");
+  assert.ok(!shown(), "moving the mouse away hides it");
+
+  button.focus();
+  dispatch(button, "focus");
+  assert.ok(shown(), "keyboard focus shows it");
+  dispatch(tip, "mouseleave");
+  assert.ok(shown(), "still shown while it has focus");
+  pressKey(t.document, "Escape");
+  assert.ok(!shown(), "Escape hides it");
+  assert.equal(t.document.activeElement, button, "focus stays on the i");
+
+  click(button);
+  assert.ok(shown(), "a tap shows it");
+  click(t.document.getElementById("search-input"));
+  assert.ok(!shown(), "a tap elsewhere hides it");
+});
+
+test("page 22. Escape with a tip showing closes only the tip, not an open Log call question", () => {
+  const t = tablePage();
+  click(t.rows()[0].querySelector(".log-call-button"));
+  assert.equal(t.openPrompts().length, 1);
+  dispatch(criticalRowTip(t), "mouseenter");
+  pressKey(t.document, "Escape");
+  assert.ok(!criticalRowTip(t).classList.contains("is-shown"));
+  assert.equal(t.openPrompts().length, 1, "the question is still open");
+  pressKey(t.document, "Escape");
+  assert.equal(t.openPrompts().length, 0, "a second Escape closes the question");
+});
+
+test("page 23. the overdue tile shows the live critical count, and nothing for an older web app", () => {
+  const t = tablePage();
+  const data = Object.assign(demoRows(), {
+    total_active_patients: 12,
+    due_soon: 1,
+    recently_due: 1,
+    overdue_count: 5,
+    critical_count: 4,
+    contact_success_rate_30d: 100,
+  });
+  t.page.renderDashboard(data);
+  assert.equal(t.document.getElementById("critical-note").textContent, "4 critical");
+
+  // A web app still on v6 sends no critical_count (it used the old name).
+  const older = Object.assign({}, data);
+  delete older.critical_count;
+  t.page.renderDashboard(older);
+  assert.equal(t.document.getElementById("critical-note").textContent, "");
 });

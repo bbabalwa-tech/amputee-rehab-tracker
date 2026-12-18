@@ -245,3 +245,54 @@ test("dates 8. migration writes neighbouring changed rows together and reports a
     error: 'Tab "Followups" was not found in the spreadsheet.',
   });
 });
+
+/** An Audit Log like the live one: older rows with text timestamps, newer ones real. */
+function oldAuditTab() {
+  return [
+    AUDIT_HEADERS,
+    ["2026-12-17T18:22:40.482Z", "owner@example.com", "create_patient", "p1", "Patients", "a"],
+    ["'2026-12-18T01:45:52.438Z", "owner@example.com", "create_followup", "p1", "Followups", "b"],
+    [
+      new Date("2026-12-18T16:00:00Z"),
+      "owner@example.com",
+      "view_patient",
+      "p1",
+      "Patients",
+      "2026-12-18 is in this text but it is not a timestamp column",
+    ],
+  ];
+}
+
+test("dates 10. Audit Log migration turns text timestamps into real dates at the same moment", () => {
+  const code = loadCode({ now: NOW, tabs: { "Audit Log": oldAuditTab() } });
+  const result = JSON.parse(JSON.stringify(code.migrateAuditLogTimestamps()));
+  assert.equal(result.ok, true);
+  assert.equal(result.tab, "Audit Log");
+  assert.equal(result.changed, 2);
+  assert.equal(result.skipped, 1, "the newer row was already a real date");
+  assert.deepEqual(result.unreadable, []);
+
+  const rows = code.tabs["Audit Log"].rows;
+  assert.ok(isDate(rows[1][0]));
+  assert.equal(rows[1][0].toISOString(), "2026-12-17T18:22:40.482Z");
+  assert.equal(rows[2][0].toISOString(), "2026-12-18T01:45:52.438Z");
+  assert.equal(rows[3][0].toISOString(), "2026-12-18T16:00:00.000Z");
+  // Only the timestamp column is touched.
+  assert.equal(rows[3][5], "2026-12-18 is in this text but it is not a timestamp column");
+  assert.equal(rows[1][2], "create_patient");
+  assert.equal(code.tabs["Audit Log"].numberFormats["2,1"], "dd/mm/yyyy hh:mm:ss");
+});
+
+test("dates 11. Audit Log migration run a second time changes nothing", () => {
+  const code = loadCode({ now: NOW, tabs: { "Audit Log": oldAuditTab() } });
+  code.migrateAuditLogTimestamps();
+  const before = code.tabs["Audit Log"].rows.map((r) =>
+    r.map((v) => (isDate(v) ? v.getTime() : v))
+  );
+  const again = JSON.parse(JSON.stringify(code.migrateAuditLogTimestamps()));
+  assert.equal(again.ok, true);
+  assert.equal(again.changed, 0);
+  assert.equal(again.skipped, 3);
+  const after = code.tabs["Audit Log"].rows.map((r) => r.map((v) => (isDate(v) ? v.getTime() : v)));
+  assert.deepEqual(after, before);
+});

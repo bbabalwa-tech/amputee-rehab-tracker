@@ -27,3 +27,15 @@ test("shared.js and backend/Code.gs use the same Google client ID", () => {
   assert.match(page, /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/);
   assert.equal(backend, page);
 });
+
+test("app.js and backend/Code.gs agree on how many days late is critical", () => {
+  const read = (file, pattern) => {
+    const match = fs.readFileSync(path.join(REPO, file), "utf8").match(pattern);
+    assert.ok(match, `could not find the critical day count in ${file}`);
+    return Number(match[1]);
+  };
+  const page = read("app.js", /^const CRITICAL_AFTER_DAYS = (\d+);$/m);
+  const backend = read("backend/Code.gs", /^ {2}CRITICAL_AFTER_DAYS: (\d+),/m);
+  assert.equal(page, 21);
+  assert.equal(backend, page);
+});

@@ -1,7 +1,7 @@
 /**
  * Loads backend/Code.gs into Node.js with pretend versions of the Google
  * services it uses (SpreadsheetApp, Sheets, Session, Utilities, ContentService,
- * UrlFetchApp, Logger). This lets the tests run on any computer with no Google account.
+ * UrlFetchApp, Logger, ScriptApp, LockService). This lets the tests run on any computer with no Google account.
  *
  * Only the small parts of each Google service that Code.gs calls are faked.
  */
@@ -154,6 +154,49 @@ function fakeSheet(name, rows, parent) {
   return sheet;
 }
 
+/** A pretend trigger: { handler, type, schedule }, with Apps Script's getters. */
+function fakeTrigger(fields) {
+  return Object.assign({ schedule: {} }, fields, {
+    getHandlerFunction() {
+      return this.handler;
+    },
+    getEventType() {
+      return this.type;
+    },
+  });
+}
+
+/**
+ * Pretend ScriptApp, keeping the project's triggers in the given list.
+ * newTrigger(...).timeBased().everyDays(1).atHour(6).inTimezone(tz).create()
+ * adds { handler, type: "CLOCK", schedule: { everyDays, atHour, timeZone } }.
+ */
+function fakeScriptApp(triggers) {
+  return {
+    EventType: { CLOCK: "CLOCK", ON_OPEN: "ON_OPEN" },
+    getProjectTriggers: () => triggers.slice(),
+    deleteTrigger: (trigger) => {
+      const i = triggers.indexOf(trigger);
+      if (i !== -1) triggers.splice(i, 1);
+    },
+    newTrigger: (handler) => {
+      const schedule = {};
+      const builder = {
+        timeBased: () => builder,
+        everyDays: (n) => Object.assign(schedule, { everyDays: n }) && builder,
+        atHour: (h) => Object.assign(schedule, { atHour: h }) && builder,
+        inTimezone: (tz) => Object.assign(schedule, { timeZone: tz }) && builder,
+        create: () => {
+          const trigger = fakeTrigger({ handler, type: "CLOCK", schedule });
+          triggers.push(trigger);
+          return trigger;
+        },
+      };
+      return builder;
+    },
+  };
+}
+
 /**
  * Loads Code.gs. Options:
  *   tabs:          { "Patients": [[headers], [row], ...], ... }
@@ -166,6 +209,9 @@ function fakeSheet(name, rows, parent) {
  *   tables:        tabs that are Google Sheets Tables, for example
  *                  { Followups: { tableId: "t1", columnNames: [...],
  *                  columnTypes: { scheduled_date: "DATE" } } }
+ *   triggers:      the project's triggers before the test, for example
+ *                  [{ handler: "scheduleFollowups", type: "CLOCK" }]
+ *   lockBusy:      true to pretend another run holds the script lock
  *
  * The returned context also has endExecution(), which does what Apps Script
  * does when a run ends: it flushes the writes still waiting, and throws if
@@ -228,6 +274,8 @@ function loadCode(options) {
   const logs = [];
   const tokenInfoCalls = [];
   const tokenInfo = opts.tokenInfo || (() => ({ code: 400, body: '{"error":"invalid_token"}' }));
+  const triggers = (opts.triggers || []).map((t) => fakeTrigger(t));
+  const lock = { busy: Boolean(opts.lockBusy), held: false };
   const RealDate = Date;
   const fixedNow = opts.now ? opts.now.getTime() : RealDate.now();
 
@@ -282,6 +330,19 @@ function loadCode(options) {
       }),
     },
     Logger: { log: (x) => logs.push(x) },
+    ScriptApp: fakeScriptApp(triggers),
+    LockService: {
+      getScriptLock: () => ({
+        tryLock: () => {
+          if (lock.busy) return false;
+          lock.held = true;
+          return true;
+        },
+        releaseLock: () => {
+          lock.held = false;
+        },
+      }),
+    },
     Sheets: opts.noSheetsService
       ? undefined
       : fakeSheetsService(tabs, opts.tables || {}, sheetsApiCalls, committed),
@@ -298,6 +359,8 @@ function loadCode(options) {
   context.logs = logs;
   context.tokenInfoCalls = tokenInfoCalls;
   context.tabs = tabs;
+  context.triggers = triggers;
+  context.lock = lock;
   context.sheetsApiCalls = sheetsApiCalls;
   context.endExecution = () => spreadsheet.flush();
   return context;
