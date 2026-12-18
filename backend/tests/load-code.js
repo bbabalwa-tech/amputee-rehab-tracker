@@ -311,8 +311,9 @@ function loadCode(options) {
  *                                 the end of the Table's tab
  * tables is { "Followups": { tableId: "t1", columnNames: [...],
  * columnTypes: { scheduled_date: "DATE" } } }.
- * Like the real API, appendCells is refused (and adds nothing) when it would
- * set a number format on a Table that has typed columns. A Sheets API call
+ * Like the real API, appendCells is refused (and adds nothing) when its
+ * sheetId is not the Table's tab (a missing sheetId counts as 0), or when it
+ * would set a number format on a Table that has typed columns. A Sheets API call
  * is saved at once, so the new row is also kept if a later flush fails.
  */
 function fakeSheetsService(tabs, tables, calls, committed) {
@@ -349,6 +350,11 @@ function fakeSheetsService(tabs, tables, calls, committed) {
           const append = request.appendCells;
           const tabName = Object.keys(tables).find((n) => tables[n].tableId === append.tableId);
           if (!tabName) throw new Error("No table with id " + append.tableId);
+          // The real API checks sheetId even when tableId is given; left out it means 0.
+          const sheetId = append.sheetId || 0;
+          if (sheetId !== tabs[tabName].getSheetId()) {
+            throw new Error("Invalid requests[0].appendCells: No grid with id: " + sheetId);
+          }
           const hasTypedColumns = Object.keys(tables[tabName].columnTypes || {}).length > 0;
           if (hasTypedColumns && /userEnteredFormat/.test(append.fields)) {
             throw new Error(TYPED_COLUMN_ERROR);
