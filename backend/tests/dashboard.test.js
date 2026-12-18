@@ -36,13 +36,18 @@ function daysFromToday(days) {
   return d.toISOString().slice(0, 10);
 }
 
-/** A follow-up row with scheduled_date `days` from today, stored as a date cell. */
-function followup(id, patientId, days, successful, attemptedDays) {
+/**
+ * A follow-up row with scheduled_date `days` from today, stored as a date cell.
+ * Rows with the same patient, type and scheduled date are one planned contact
+ * (see buildDashboard_), so tests that need separate contacts on the same day
+ * give each one its own `type`.
+ */
+function followup(id, patientId, days, successful, attemptedDays, type) {
   return [
     id,
     patientId,
     sheetDateCell(daysFromToday(days)),
-    "week_2",
+    type || "week_2",
     attemptedDays === undefined ? "" : sheetDateCell(daysFromToday(attemptedDays)),
     successful || "",
   ];
@@ -366,16 +371,23 @@ test("13. recently due: 1 and 7 days late count, 0 and 8 days late do not", () =
 });
 
 test("14. recently due ignores successful follow-ups but counts no and partial", () => {
+  // Five separate planned contacts, all 3 days late. Each has its own type,
+  // because rows with the same patient, type and date are one planned contact.
   const patients = [["p1", "Alice", "0820000001", "active", "Dr A"]];
   const followups = [
-    followup("done", "p1", -3, "yes", -2), // reached: not counted
-    followup("done-caps", "p1", -3, " Yes ", -2), // capitals and spaces ignored
-    followup("no", "p1", -3, "no", -2), // tried, no answer: still open
-    followup("partial", "p1", -3, "partial", -2), // spoke to family only: still open
-    followup("blank", "p1", -3, ""), // not tried yet: still open
+    followup("done", "p1", -3, "yes", -2, "week_2"), // reached: not counted
+    followup("done-caps", "p1", -3, " Yes ", -2, "week_6"), // capitals and spaces ignored
+    followup("no", "p1", -3, "no", -2, "month_3"), // tried, no answer: still open
+    followup("partial", "p1", -3, "partial", -2, "month_6"), // spoke to family only: still open
+    followup("blank", "p1", -3, "", undefined, "year_1"), // not tried yet: still open
   ];
   const data = dashboardFor(patients, followups);
   assert.equal(data.recently_due, 3);
+  assert.deepEqual(data.recently_due_patients.map((r) => r.followup_type).sort(), [
+    "month_3",
+    "month_6",
+    "year_1",
+  ]);
 });
 
 test("15. every open follow-up from today to 30 days late lands on exactly one tile", () => {
@@ -388,4 +400,130 @@ test("15. every open follow-up from today to 30 days late lands on exactly one t
     const tiles = data.due_soon + data.recently_due + data.overdue_count;
     assert.equal(tiles, 1, daysLate + " days late shows on " + tiles + " tiles");
   }
+});
+
+test("16. due soon, recently due and in trouble lists match their counts", () => {
+  const patients = [
+    ["p1", "Alice", "0820000001", "active", "Dr A"],
+    ["p2", "Bongi", "0820000002", "active", "Dr B"],
+  ];
+  const followups = [
+    followup("a", "p1", 0, ""), // due today
+    followup("b", "p2", 6, ""), // due in 6 days
+    followup("c", "p1", -2, "no", -1), // 2 days late, tried once
+    followup("d", "p2", -5, ""), // 5 days late
+    followup("e", "p1", -10, ""), // overdue, not in trouble
+    followup("f", "p2", -25, ""), // in trouble
+    followup("g", "p1", -40, ""), // in trouble
+  ];
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.due_soon_patients.length, data.due_soon);
+  assert.equal(data.recently_due_patients.length, data.recently_due);
+  assert.equal(data.in_trouble_patients.length, data.in_trouble_count);
+  assert.deepEqual(
+    [data.due_soon, data.recently_due, data.overdue_count, data.in_trouble_count],
+    [2, 2, 3, 2]
+  );
+
+  // Soonest first, with how many days until it is due.
+  assert.deepEqual(data.due_soon_patients[1], {
+    patient_id: "p2",
+    full_name: "Bongi",
+    primary_phone: "0820000002",
+    assigned_practitioner: "Dr B",
+    followup_type: "week_2",
+    scheduled_date: daysFromToday(6),
+    days_until: 6,
+  });
+  assert.equal(data.due_soon_patients[0].days_until, 0);
+  // Latest first, with how many days late.
+  assert.deepEqual(
+    data.recently_due_patients.map((r) => [r.full_name, r.days_late]),
+    [
+      ["Bongi", 5],
+      ["Alice", 2],
+    ]
+  );
+  // In trouble is the in-trouble part of the overdue list, in the same order.
+  assert.deepEqual(
+    data.in_trouble_patients,
+    data.overdue_patients.filter((r) => r.tier === "in_trouble")
+  );
+  assert.deepEqual(
+    data.in_trouble_patients.map((r) => r.days_overdue),
+    [40, 25]
+  );
+});
+
+test("17. the lists leave out follow-ups for patients who are not active", () => {
+  const patients = [
+    ["p1", "Alice", "0820000001", "active", "Dr A"],
+    ["p2", "Bongi", "0820000002", "deceased", "Dr B"],
+    ["p3", "Chris", "0820000003", "lost_to_follow_up", "Dr A"],
+  ];
+  const followups = [];
+  ["p1", "p2", "p3"].forEach((id) => {
+    followups.push(followup(id + "-soon", id, 3, ""));
+    followups.push(followup(id + "-recent", id, -3, ""));
+    followups.push(followup(id + "-trouble", id, -30, ""));
+  });
+  followups.push(followup("ghost", "no-such-patient", -3, ""));
+  const data = dashboardFor(patients, followups);
+  [
+    data.due_soon_patients,
+    data.recently_due_patients,
+    data.overdue_patients,
+    data.in_trouble_patients,
+  ].forEach((list) => {
+    assert.deepEqual(
+      list.map((r) => r.patient_id),
+      ["p1"]
+    );
+  });
+});
+
+test("18. each list stops at 50 rows while its count keeps going", () => {
+  const patients = [];
+  const followups = [];
+  for (let i = 0; i < 60; i++) {
+    patients.push(["p" + i, "Patient " + String(i).padStart(2, "0"), "08200000" + i, "active", ""]);
+    followups.push(followup("s" + i, "p" + i, i % 8, "", undefined, "week_2"));
+    followups.push(followup("r" + i, "p" + i, -1 - (i % 7), "", undefined, "week_6"));
+  }
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.due_soon, 60);
+  assert.equal(data.due_soon_patients.length, 50);
+  assert.equal(data.recently_due, 60);
+  assert.equal(data.recently_due_patients.length, 50);
+  assert.equal(data.due_soon_patients[0].days_until, 0);
+  assert.equal(data.recently_due_patients[0].days_late, 7);
+});
+
+test("19. rows for the same planned contact count once, and a yes row closes it", () => {
+  const patients = [["p1", "Alice", "0820000001", "active", "Dr A"]];
+  const followups = [
+    // Planned week 2 contact, 10 days late, then a successful call logged
+    // later as its own row (what the Called button does): closed.
+    followup("plan-a", "p1", -10, "", undefined, "week_2"),
+    followup("call-a", "p1", -10, "yes", 0, "week_2"),
+    // Planned week 6 contact, 12 days late, two calls with no answer: open,
+    // and on the overdue list once.
+    followup("plan-b", "p1", -12, "", undefined, "week_6"),
+    followup("call-b1", "p1", -12, "no", -1, "week_6"),
+    followup("call-b2", "p1", -12, "partial", 0, " WEEK_6 "), // capitals and spaces ignored
+    // Two ad hoc contacts on different days are separate.
+    followup("adhoc-1", "p1", -3, "", undefined, "ad_hoc"),
+    followup("adhoc-2", "p1", -4, "", undefined, "ad_hoc"),
+  ];
+  const data = dashboardFor(patients, followups);
+  assert.equal(data.overdue_count, 1);
+  assert.deepEqual(
+    data.overdue_patients.map((r) => [r.followup_type, r.days_overdue]),
+    [["week_6", 12]]
+  );
+  assert.equal(data.recently_due, 2);
+  // Every call still counts in the success rate: 3 calls, 1 reached.
+  assert.equal(data.contact_attempts_30d, 3);
+  assert.equal(data.contact_successes_30d, 1);
+  assert.equal(data.contact_success_rate_30d, 33);
 });

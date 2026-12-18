@@ -4,15 +4,27 @@
  * Runs in the browser. The person first signs in with Google. The page then
  * sends their Google sign-in token to the Apps Script web app (doPost in
  * backend/Code.gs), which checks the token and the Staff tab and answers with
- * the dashboard numbers. The page fills in the five tiles and the "Patients
- * needing contact" table.
+ * the dashboard numbers and lists. The page fills in the five tiles and the
+ * "Patients needing contact" table.
+ *
+ * What the person can do on the page:
+ *   - press a tile to see the patients behind that number (the detail panel)
+ *   - search the table by name, phone or practitioner, and filter it by
+ *     practitioner
+ *   - log a call from a table row: "Called" (they were reached) or
+ *     "Attempted" (then Yes, No or Partial). This saves a follow-up row
+ *     through the addFollowup action.
  *
  * What is in this file:
  *   Settings              which clinic's web app to read, the clinic name, the sign-in client ID
  *   startSignIn()         loads Google's sign-in library and shows the sign-in button
  *   loadDashboard()       shows "loading", fetches the data, then shows it or an error
- *   fetchDashboardData()  the network call, with clear error messages
+ *   postToServer()        the network call shared by reading and writing, with clear errors
  *   renderDashboard()     puts the numbers and rows on the page
+ *   search and filter     applyFilters() hides table rows that don't match
+ *   detail panel          togglePanel() opens and closes the list under the tiles
+ *   quick actions         logCall() saves a follow-up, then refreshes the numbers
+ *   toasts                showToast() shows one short message at the bottom
  *   format and helper functions
  *
  * Safety notes:
@@ -52,6 +64,17 @@ const SUCCESS_RATE_FAIR_FROM = 60;
 // this is deliberately generous.
 const REQUEST_TIMEOUT_MS = 30000;
 
+// Wait this long after the last key press before filtering the table, so the
+// rows don't flicker while someone is still typing.
+const SEARCH_DELAY_MS = 150;
+
+// How long a toast message stays on screen.
+const TOAST_MS = 4000;
+
+// How long a row takes to fade out after a successful call. Matches the
+// transition time on .row-leaving in style.css.
+const ROW_FADE_MS = 300;
+
 const MONTH_NAMES = [
   "Jan",
   "Feb",
@@ -70,12 +93,24 @@ const MONTH_NAMES = [
 // The signed-in person's Google ID token, or null when nobody is signed in.
 let idToken = null;
 
+// The last dashboard answer from the server, used by the detail panel and the
+// practitioner filter. null when nothing is loaded.
+let dashboardData = null;
+
+// Which tile's detail panel is open ("due-soon", "recently-due", "overdue",
+// "success-rate"), or null when it is closed.
+let openPanel = null;
+
+let searchTimer = null;
+let toastTimer = null;
+
 // ---------------------------------------------------------------------------
 // 2. Start up and sign-in
 // ---------------------------------------------------------------------------
 document.getElementById("tenant-name").textContent = TENANT_NAME;
 document.getElementById("retry-button").addEventListener("click", retry);
 document.getElementById("sign-out-button").addEventListener("click", signOut);
+setUpDashboardControls();
 startSignIn();
 
 /**
@@ -155,11 +190,9 @@ async function loadDashboard() {
   }
   showLoading("Loading the latest numbers...");
   try {
-    const data = await fetchDashboardData();
+    const data = await postToServer({ action: "getDashboard" });
     renderDashboard(data);
     showAccount(data.signed_in_as);
-    document.getElementById("last-updated").textContent =
-      "Last updated: " + formatTimestamp(new Date());
     showState("dashboard");
   } catch (err) {
     if (err.code === "auth_required") {
@@ -177,10 +210,26 @@ async function loadDashboard() {
 }
 
 /**
- * Gets the dashboard JSON from the web app. Returns the data object when the
- * server says ok, and throws an Error with a message a clinic user can read
- * for anything else. When the server refused the sign-in, the Error also
+ * Fetches fresh numbers without the "Loading..." screen, so the page stays
+ * where it is after a quick action. A failure here only shows a toast: the
+ * call itself was already saved.
+ */
+async function refreshInBackground() {
+  try {
+    renderDashboard(await postToServer({ action: "getDashboard" }));
+  } catch (err) {
+    showToast("Your call was saved, but the numbers could not refresh: " + err.message, "error");
+  }
+}
+
+/**
+ * Sends one request to the web app and returns the data object when the
+ * server says ok. For anything else it throws an Error with a message a
+ * clinic user can read. When the server refused the sign-in, the Error also
  * carries the server's code ("auth_required" or "not_allowed") and email.
+ *
+ * `body` is the request without the token, for example
+ * { action: "getDashboard" }; the token is added here.
  *
  * The token travels in the body of a POST. The body is a string and no
  * headers are set, so the browser sends it as plain text and treats it as a
@@ -189,7 +238,7 @@ async function loadDashboard() {
  * CORS preflight) that Apps Script can't answer. The abort signal only lets
  * us stop waiting; it adds no headers.
  */
-async function fetchDashboardData() {
+async function postToServer(body) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -197,7 +246,7 @@ async function fetchDashboardData() {
   try {
     response = await fetch(DASHBOARD_URL, {
       method: "POST",
-      body: JSON.stringify({ action: "getDashboard", id_token: idToken }),
+      body: JSON.stringify(Object.assign({}, body, { id_token: idToken })),
       signal: controller.signal,
     });
   } catch (err) {
@@ -239,8 +288,9 @@ async function fetchDashboardData() {
   return data;
 }
 
-/** Fills in the five tiles and the overdue table from the server's data. */
+/** Fills in the five tiles, the table and any open detail panel from the server's data. */
 function renderDashboard(data) {
+  dashboardData = data;
   setText("active-count", data.total_active_patients);
   setText("due-soon-count", data.due_soon);
   setText("recently-due-count", countOrNoData(data.recently_due));
@@ -253,7 +303,14 @@ function renderDashboard(data) {
   rateTile.classList.remove("tone-neutral", "tone-amber", "tone-red");
   rateTile.classList.add("tone-" + successRateTone(rate));
 
-  renderOverdueTable(data.overdue_patients || []);
+  const rows = data.overdue_patients || [];
+  fillPractitionerFilter(rows);
+  renderOverdueTable(rows);
+  applyFilters();
+  if (openPanel) renderPanel(openPanel);
+
+  document.getElementById("last-updated").textContent =
+    "Last updated: " + formatTimestamp(new Date());
 }
 
 /**
@@ -264,19 +321,31 @@ function renderDashboard(data) {
 function renderOverdueTable(rows) {
   const table = document.getElementById("overdue-table");
   const emptyMessage = document.getElementById("no-overdue-message");
+  const toolbar = document.getElementById("overdue-toolbar");
   const tbody = document.getElementById("overdue-rows");
+
+  // If a button in the table has keyboard focus, note which row and button,
+  // so focus can go back there after the rows are rebuilt.
+  const focused = document.activeElement;
+  const focusedRow = tbody.contains(focused) ? focused.closest("tr") : null;
+  const refocus = focusedRow
+    ? { key: focusedRow.dataset.key, className: focused.classList[1] }
+    : null;
+
   tbody.replaceChildren(); // clear rows from any earlier load
 
-  if (rows.length === 0) {
-    table.hidden = true;
-    emptyMessage.hidden = false;
-    return;
-  }
-  table.hidden = false;
-  emptyMessage.hidden = true;
+  const empty = rows.length === 0;
+  table.hidden = empty;
+  toolbar.hidden = empty;
+  emptyMessage.hidden = !empty;
 
   rows.forEach((row) => {
     const tr = document.createElement("tr");
+    // What the search box looks through, and the practitioner filter's value.
+    tr.dataset.search = searchText([row.full_name, row.primary_phone, row.assigned_practitioner]);
+    tr.dataset.practitioner = practitionerKey(row.assigned_practitioner);
+    tr.dataset.key = [row.patient_id, row.followup_type, row.scheduled_date].join("|");
+
     tr.appendChild(makeCell("Name", row.full_name));
     tr.appendChild(makeCell("Phone", makePhoneLink(row.primary_phone)));
     tr.appendChild(makeCell("Follow-up type", formatFollowupType(row.followup_type)));
@@ -284,12 +353,400 @@ function renderOverdueTable(rows) {
     tr.appendChild(makeCell("Days overdue", String(row.days_overdue), "numeric"));
     tr.appendChild(makeCell("Tier", makeTierBadge(row.tier)));
     tr.appendChild(makeCell("Assigned practitioner", row.assigned_practitioner || "Not assigned"));
+    tr.appendChild(makeCell("Log a call", makeQuickActions(row, tr), "actions"));
     tbody.appendChild(tr);
   });
+
+  if (refocus) {
+    const row = Array.from(tbody.children).find((tr) => tr.dataset.key === refocus.key);
+    const button = row && row.querySelector("." + (refocus.className || "action-called"));
+    if (button) button.focus();
+  }
 }
 
 // ---------------------------------------------------------------------------
-// 4. Small builders for the table
+// 4. Search and practitioner filter
+// ---------------------------------------------------------------------------
+/** Wires up the search box, the filter, the tiles and the panel's Close button. */
+function setUpDashboardControls() {
+  const search = document.getElementById("search-input");
+  search.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(applyFilters, SEARCH_DELAY_MS);
+  });
+  document.getElementById("practitioner-filter").addEventListener("change", applyFilters);
+
+  // Tiles are real buttons, so Enter and Space already press them.
+  document.querySelectorAll(".tile-button").forEach((tile) => {
+    tile.addEventListener("click", () => togglePanel(tile.dataset.panel));
+  });
+  document.getElementById("detail-close-button").addEventListener("click", () => {
+    const tile = document.querySelector('.tile-button[data-panel="' + openPanel + '"]');
+    togglePanel(null);
+    if (tile) tile.focus(); // put keyboard users back where they were
+  });
+}
+
+/**
+ * Hides the table rows that don't match the search box and the practitioner
+ * filter. Both apply together. Search ignores capitals, and spaces inside
+ * phone numbers ("082 000" finds 0820001234).
+ */
+function applyFilters() {
+  const query = searchText([document.getElementById("search-input").value]);
+  const practitioner = document.getElementById("practitioner-filter").value;
+  const rows = Array.from(document.getElementById("overdue-rows").children);
+
+  let shown = 0;
+  rows.forEach((tr) => {
+    const matchesSearch = query === "" || tr.dataset.search.includes(query);
+    const matchesPractitioner = practitioner === "" || tr.dataset.practitioner === practitioner;
+    tr.hidden = !(matchesSearch && matchesPractitioner);
+    if (!tr.hidden) shown++;
+  });
+
+  const filtering = query !== "" || practitioner !== "";
+  document.getElementById("no-match-message").hidden = !(rows.length > 0 && shown === 0);
+  document.getElementById("filter-count").textContent =
+    filtering && rows.length > 0 ? "Showing " + shown + " of " + rows.length : "";
+}
+
+/**
+ * Fills the practitioner dropdown with the names in the current rows,
+ * keeping the person's choice if that name is still there.
+ */
+function fillPractitionerFilter(rows) {
+  const select = document.getElementById("practitioner-filter");
+  const previous = select.value;
+
+  const names = new Map(); // key -> label
+  rows.forEach((row) => {
+    names.set(
+      practitionerKey(row.assigned_practitioner),
+      row.assigned_practitioner || "Not assigned"
+    );
+  });
+  const sorted = Array.from(names.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+
+  const options = [new Option("All practitioners", "")];
+  sorted.forEach(([key, label]) => options.push(new Option(label, key)));
+  select.replaceChildren(...options);
+  select.value = names.has(previous) ? previous : "";
+}
+
+/** The filter's value for a practitioner. Blank names share one "Not assigned" key. */
+function practitionerKey(name) {
+  return name ? "name:" + name.trim().toLowerCase() : "none";
+}
+
+/** Joins values into one lower-case string without spaces, for searching. */
+function searchText(values) {
+  return values.filter(Boolean).join("|").toLowerCase().replace(/\s+/g, "");
+}
+
+// ---------------------------------------------------------------------------
+// 5. Detail panel under the tiles
+// ---------------------------------------------------------------------------
+/**
+ * Opens the panel for a tile, swaps it to another tile, or closes it when
+ * the open tile is pressed again (or when `name` is null).
+ */
+function togglePanel(name) {
+  openPanel = name && name !== openPanel ? name : null;
+  document.querySelectorAll(".tile-button").forEach((tile) => {
+    const isOpen = tile.dataset.panel === openPanel;
+    tile.setAttribute("aria-expanded", String(isOpen));
+    tile.classList.toggle("is-selected", isOpen);
+  });
+  const panel = document.getElementById("detail-panel");
+  if (!openPanel) {
+    panel.hidden = true;
+    return;
+  }
+  renderPanel(openPanel);
+  panel.hidden = false;
+  // Restart the slide-in animation each time the content changes.
+  panel.classList.remove("is-entering");
+  void panel.offsetWidth; // makes the browser notice the class was removed
+  panel.classList.add("is-entering");
+}
+
+/** Fills the panel with the list (or explanation) for one tile. */
+function renderPanel(name) {
+  const data = dashboardData || {};
+  const list = document.getElementById("detail-list");
+  list.replaceChildren();
+
+  if (name === "success-rate") {
+    setText("detail-title", "30-day contact success rate");
+    setText("detail-intro", successRateExplanation(data));
+    return;
+  }
+
+  const panels = {
+    "due-soon": {
+      title: "Due in the next 7 days",
+      rows: data.due_soon_patients,
+      total: data.due_soon,
+      when: (row) =>
+        row.days_until === 0 ? "Due today" : "Due in " + plural(row.days_until, "day"),
+      empty: "Nobody is due in the next 7 days.",
+    },
+    "recently-due": {
+      title: "Recently due (1 to 7 days late)",
+      rows: data.recently_due_patients,
+      total: data.recently_due,
+      when: (row) => plural(row.days_late, "day") + " late",
+      empty: "Nobody is 1 to 7 days late.",
+    },
+    overdue: {
+      title: "More than 7 days late",
+      rows: data.overdue_patients,
+      total: data.overdue_count,
+      when: (row) =>
+        plural(row.days_overdue, "day") +
+        " late" +
+        (row.tier === "in_trouble" ? ", in trouble" : ""),
+      empty: "No overdue patients. Well done.",
+    },
+  };
+  const panel = panels[name];
+  setText("detail-title", panel.title);
+
+  if (!Array.isArray(panel.rows)) {
+    // The web app is still on the version before this page was updated.
+    setText("detail-intro", "This list appears once the updated web app is deployed.");
+    return;
+  }
+  if (panel.rows.length === 0) {
+    setText("detail-intro", panel.empty);
+    return;
+  }
+  const shownNote =
+    panel.total > panel.rows.length ? " The " + panel.rows.length + " most urgent are listed." : "";
+  setText("detail-intro", plural(panel.total, "follow-up") + "." + shownNote);
+  panel.rows.forEach((row) => list.appendChild(makePanelItem(row, panel.when(row))));
+}
+
+/** One person in the detail panel: name and when, then phone, type and practitioner. */
+function makePanelItem(row, when) {
+  const item = document.createElement("li");
+  item.className = "detail-item";
+
+  const top = document.createElement("div");
+  top.className = "detail-item-top";
+  const name = document.createElement("span");
+  name.className = "detail-name";
+  name.textContent = row.full_name;
+  const whenText = document.createElement("span");
+  whenText.className = "detail-when";
+  whenText.textContent = when;
+  top.append(name, whenText);
+
+  const meta = document.createElement("div");
+  meta.className = "detail-meta";
+  meta.append(
+    makePhoneLink(row.primary_phone),
+    document.createTextNode(
+      " · " +
+        formatFollowupType(row.followup_type) +
+        ", " +
+        formatDate(row.scheduled_date) +
+        " · " +
+        (row.assigned_practitioner || "Not assigned")
+    )
+  );
+  item.append(top, meta);
+  return item;
+}
+
+/** The success rate panel's text, using the call counts the server sends. */
+function successRateExplanation(data) {
+  const attempts = data.contact_attempts_30d;
+  const reached = data.contact_successes_30d;
+  const meaning =
+    "Out of every call logged in the last 30 days, this is the share where the team reached " +
+    "the patient or their family (marked Yes). Calls marked No or Partial count as not reached.";
+  if (typeof attempts !== "number") return meaning;
+  if (attempts === 0)
+    return meaning + " No calls were logged in the last 30 days, so there is no rate yet.";
+  return meaning + " " + plural(attempts, "call") + " logged, " + reached + " reached.";
+}
+
+// ---------------------------------------------------------------------------
+// 6. Quick actions on a table row
+// ---------------------------------------------------------------------------
+/**
+ * The two buttons at the end of a row:
+ *   "Called ✓"   one press: saves a successful phone call
+ *   "Attempted"  shows "Did you reach them?" with Yes, No and Partial
+ */
+function makeQuickActions(row, tr) {
+  const box = document.createElement("div");
+  box.className = "quick-actions";
+
+  const called = makeActionButton("Called ✓", "action-called");
+  called.setAttribute("aria-label", "Called " + row.full_name + ", they were reached");
+  called.addEventListener("click", () => logCall(row, tr, "yes", called));
+
+  const attempted = makeActionButton("Attempted", "action-attempted");
+  attempted.setAttribute("aria-label", "Attempted a call to " + row.full_name);
+  attempted.addEventListener("click", () => showAttemptPrompt(row, tr, box));
+
+  box.append(called, attempted);
+  return box;
+}
+
+/**
+ * Swaps the two buttons for the "Did you reach them?" question. Escape or
+ * Cancel puts the buttons back.
+ */
+function showAttemptPrompt(row, tr, box) {
+  const prompt = document.createElement("div");
+  prompt.className = "attempt-prompt";
+  prompt.setAttribute("role", "group");
+  prompt.setAttribute("aria-label", "Did you reach " + row.full_name + "?");
+
+  const question = document.createElement("span");
+  question.className = "attempt-question";
+  question.textContent = "Did you reach them?";
+  prompt.appendChild(question);
+
+  const choices = [
+    ["Yes", "yes", "action-called"],
+    ["No", "no", "action-attempted"],
+    ["Partial", "partial", "action-attempted"],
+  ];
+  choices.forEach(([label, result, style]) => {
+    const button = makeActionButton(label, style);
+    button.addEventListener("click", () => logCall(row, tr, result, button));
+    prompt.appendChild(button);
+  });
+
+  const cancel = makeActionButton("Cancel", "action-quiet");
+  const restore = () => {
+    const fresh = makeQuickActions(row, tr);
+    prompt.replaceWith(fresh);
+    fresh.querySelector(".action-attempted").focus();
+  };
+  cancel.addEventListener("click", restore);
+  prompt.appendChild(cancel);
+  prompt.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") restore();
+  });
+
+  box.replaceWith(prompt);
+  prompt.querySelector("button").focus();
+}
+
+/**
+ * Saves one phone call for this row through the addFollowup action.
+ * result is "yes", "no" or "partial".
+ *
+ * The follow-up is saved with the row's own patient, type and scheduled
+ * date, so the server knows which planned contact the call was about. A
+ * "yes" closes that contact: the row fades out. "No" and "partial" leave the
+ * contact open, so the row stays, and the toast says so.
+ */
+async function logCall(row, tr, result, pressedButton) {
+  const buttons = Array.from(tr.querySelectorAll(".action-button"));
+  buttons.forEach((b) => {
+    b.disabled = true;
+  });
+  pressedButton.classList.add("is-busy");
+  pressedButton.setAttribute("aria-busy", "true");
+
+  try {
+    await postToServer({
+      action: "addFollowup",
+      followup: {
+        patient_id: row.patient_id,
+        scheduled_date: row.scheduled_date,
+        followup_type: row.followup_type,
+        contact_successful: result,
+        contact_method: "phone",
+        contact_attempted_date: todayInSouthAfrica(),
+      },
+    });
+  } catch (err) {
+    // Nothing was saved: the row stays and its buttons work again.
+    pressedButton.classList.remove("is-busy");
+    pressedButton.removeAttribute("aria-busy");
+    buttons.forEach((b) => {
+      b.disabled = false;
+    });
+    showToast("Not saved: " + err.message, "error");
+    return;
+  }
+
+  if (result === "yes") {
+    showToast("Saved: " + row.full_name + " was reached.", "success");
+    removeRow(tr);
+  } else {
+    // The row stays: put its two buttons back, ready for the next call.
+    const fresh = makeQuickActions(row, tr);
+    tr.querySelector(".attempt-prompt, .quick-actions").replaceWith(fresh);
+    fresh.querySelector(".action-attempted").focus();
+    const word = result === "no" ? "not reached" : "partly reached";
+    showToast(
+      "Saved: " + row.full_name + " " + word + ". They stay on the list until they are reached.",
+      "success"
+    );
+  }
+  refreshInBackground();
+}
+
+/** Fades a row out, then removes it and moves keyboard focus to a sensible place. */
+function removeRow(tr) {
+  const next = tr.nextElementSibling;
+  tr.classList.add("row-leaving");
+  setTimeout(() => {
+    tr.remove();
+    applyFilters();
+    const target = next && next.isConnected && next.querySelector(".action-called");
+    (target || document.getElementById("search-input")).focus();
+  }, ROW_FADE_MS);
+}
+
+/** A small button with room for the loading spinner. */
+function makeActionButton(label, style) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "action-button " + style;
+  const text = document.createElement("span");
+  text.className = "action-label";
+  text.textContent = label;
+  button.appendChild(text);
+  return button;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Toast messages
+// ---------------------------------------------------------------------------
+/**
+ * Shows one short message at the bottom of the screen for 4 seconds. A new
+ * message replaces the one showing. kind is "success" or "error".
+ */
+function showToast(message, kind) {
+  const toast = document.getElementById("toast");
+  clearTimeout(toastTimer);
+  toast.textContent = message;
+  toast.className = "toast toast-" + kind;
+  // An error is read out straight away by screen readers; a success waits
+  // politely until they finish what they are reading.
+  toast.setAttribute("role", kind === "error" ? "alert" : "status");
+  toast.hidden = false;
+  toastTimer = setTimeout(hideToast, TOAST_MS);
+}
+
+function hideToast() {
+  const toast = document.getElementById("toast");
+  toast.hidden = true;
+  toast.textContent = "";
+}
+
+// ---------------------------------------------------------------------------
+// 8. Small builders for the table
 // ---------------------------------------------------------------------------
 /**
  * One table cell. `content` is text or an element. `label` is the column
@@ -328,7 +785,7 @@ function makeTierBadge(tier) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Formatting helpers
+// 9. Formatting helpers
 // ---------------------------------------------------------------------------
 /**
  * A count from the server, or "No data" when the server sent none. The
@@ -377,6 +834,24 @@ function formatTimestamp(date) {
   }).format(date);
 }
 
+/** "1 day", "3 days". */
+function plural(count, word) {
+  return count + " " + word + (count === 1 ? "" : "s");
+}
+
+/**
+ * Today's date in South Africa as "2026-12-18", whatever the computer's own
+ * clock zone is. The en-CA locale writes dates in that order.
+ */
+function todayInSouthAfrica() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Johannesburg",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
 /** Puts a value on the page as plain text. */
 function setText(elementId, value) {
   document.getElementById(elementId).textContent = String(value);
@@ -386,9 +861,15 @@ function setText(elementId, value) {
 function showSignedOut(message) {
   idToken = null;
   showAccount(null);
-  // Remove patient rows left over from a signed-in view, so nothing
+  // Remove patient details left over from a signed-in view, so nothing
   // personal stays in the page on a shared computer.
+  dashboardData = null;
   document.getElementById("overdue-rows").replaceChildren();
+  document.getElementById("detail-list").replaceChildren();
+  togglePanel(null);
+  document.getElementById("search-input").value = "";
+  fillPractitionerFilter([]);
+  hideToast();
   const messageElement = document.getElementById("sign-in-message");
   messageElement.textContent = message;
   messageElement.hidden = !message;

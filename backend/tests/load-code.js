@@ -1,6 +1,6 @@
 /**
  * Loads backend/Code.gs into Node.js with pretend versions of the Google
- * services it uses (SpreadsheetApp, Session, Utilities, ContentService,
+ * services it uses (SpreadsheetApp, Sheets, Session, Utilities, ContentService,
  * UrlFetchApp, Logger). This lets the tests run on any computer with no Google account.
  *
  * Only the small parts of each Google service that Code.gs calls are faked.
@@ -23,13 +23,44 @@ function formatDay(date, timeZone) {
   }).format(date);
 }
 
-/** A pretend Sheet tab holding a header row plus data rows. */
-function fakeSheet(name, rows) {
+/**
+ * Same output as Utilities.formatDate(date, timeZone, "Z"): the zone's offset
+ * from UTC at that moment, like "+0200".
+ */
+function formatOffset(date, timeZone) {
+  const part = new Intl.DateTimeFormat("en-GB", { timeZone: timeZone, timeZoneName: "longOffset" })
+    .formatToParts(date)
+    .find((p) => p.type === "timeZoneName").value; // "GMT+02:00", or "GMT" for UTC
+  const match = /([+-])(\d{2}):(\d{2})/.exec(part);
+  return match ? match[1] + match[2] + match[3] : "+0000";
+}
+
+/** Turns "C5" into { row: 5, column: 3 }. */
+function parseA1(a1) {
+  const match = /^([A-Z]+)(\d+)$/.exec(a1);
+  let column = 0;
+  for (const letter of match[1]) column = column * 26 + (letter.charCodeAt(0) - 64);
+  return { row: Number(match[2]), column: column };
+}
+
+let nextSheetId = 100;
+
+/**
+ * A pretend Sheet tab holding a header row plus data rows.
+ * sheet.numberFormats records formats set on it, keyed by "row,column".
+ */
+function fakeSheet(name, rows, parent) {
+  const sheetId = nextSheetId++;
   const sheet = {
     rows: rows,
     frozenRows: 0,
     format: {},
+    numberFormats: {},
+    maxRows: 1000,
     getName: () => name,
+    getSheetId: () => sheetId,
+    getParent: () => parent,
+    getMaxRows: () => sheet.maxRows,
     getLastColumn: () => (rows.length ? rows[0].length : 0),
     getLastRow: () => rows.length,
     getRange: (row, col, numRows, numCols) => {
@@ -57,9 +88,24 @@ function fakeSheet(name, rows) {
           sheet.format.background = colour;
           return range;
         },
+        setNumberFormat: (pattern) => {
+          if (sheet.refuseNumberFormat) throw new Error("This range is in a typed Table column.");
+          for (let r = row; r < row + numRows; r++) {
+            for (let c = col; c < col + numCols; c++) sheet.numberFormats[r + "," + c] = pattern;
+          }
+          return range;
+        },
       };
       return range;
     },
+    getRangeList: (a1List) => ({
+      setNumberFormat: (pattern) => {
+        a1List.forEach((a1) => {
+          const cell = parseA1(a1);
+          sheet.numberFormats[cell.row + "," + cell.column] = pattern;
+        });
+      },
+    }),
     setFrozenRows: (n) => {
       sheet.frozenRows = n;
     },
@@ -81,9 +127,19 @@ function fakeSheet(name, rows) {
 function loadCode(options) {
   const opts = options || {};
   const tabs = {};
+  const spreadsheet = {
+    getId: () => "test-spreadsheet",
+    getSheetByName: (name) => tabs[name] || null,
+    getSpreadsheetTimeZone: () => opts.sheetTimeZone || SA_TIME_ZONE,
+    insertSheet: (name) => {
+      tabs[name] = fakeSheet(name, [], spreadsheet);
+      return tabs[name];
+    },
+  };
   Object.keys(opts.tabs || {}).forEach((name) => {
-    tabs[name] = fakeSheet(name, opts.tabs[name]);
+    tabs[name] = fakeSheet(name, opts.tabs[name], spreadsheet);
   });
+  const sheetsApiCalls = [];
   const logs = [];
   const tokenInfoCalls = [];
   const tokenInfo = opts.tokenInfo || (() => ({ code: 400, body: '{"error":"invalid_token"}' }));
@@ -109,20 +165,12 @@ function loadCode(options) {
     Utilities: {
       getUuid: () => "uuid-" + Math.random().toString(16).slice(2),
       formatDate: (date, timeZone, pattern) => {
-        if (pattern !== "yyyy-MM-dd") throw new Error("Fake only supports yyyy-MM-dd");
-        return formatDay(date, timeZone);
+        if (pattern === "yyyy-MM-dd") return formatDay(date, timeZone);
+        if (pattern === "Z") return formatOffset(date, timeZone);
+        throw new Error("Fake only supports the patterns yyyy-MM-dd and Z");
       },
     },
-    SpreadsheetApp: {
-      openById: () => ({
-        getSheetByName: (name) => tabs[name] || null,
-        getSpreadsheetTimeZone: () => opts.sheetTimeZone || SA_TIME_ZONE,
-        insertSheet: (name) => {
-          tabs[name] = fakeSheet(name, []);
-          return tabs[name];
-        },
-      }),
-    },
+    SpreadsheetApp: { openById: () => spreadsheet },
     UrlFetchApp: {
       fetch: (url) => {
         const token = decodeURIComponent(url.split("?id_token=")[1] || "");
@@ -149,7 +197,11 @@ function loadCode(options) {
       }),
     },
     Logger: { log: (x) => logs.push(x) },
+    Sheets: opts.noSheetsService
+      ? undefined
+      : fakeSheetsService(tabs, opts.tables || {}, sheetsApiCalls),
   };
+  if (opts.noSheetsService) delete context.Sheets;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(CODE_PATH, "utf8"), context, { filename: "Code.gs" });
   // CONFIG is a const inside Code.gs, so it is not on the context object.
@@ -161,7 +213,75 @@ function loadCode(options) {
   context.logs = logs;
   context.tokenInfoCalls = tokenInfoCalls;
   context.tabs = tabs;
+  context.sheetsApiCalls = sheetsApiCalls;
   return context;
+}
+
+/**
+ * A pretend "Sheets" advanced service (the Sheets API). Only the two calls
+ * Code.gs makes are faked:
+ *   Sheets.Spreadsheets.get       lists the Tables on each tab
+ *   Sheets.Spreadsheets.batchUpdate with appendCells, which adds the row to
+ *                                 the end of the Table's tab
+ * tables is { "Followups": { tableId: "t1", columnNames: [...] } }.
+ * Cells come back the way Apps Script would read them: a date serial with a
+ * date format becomes a Date at midnight (or the clock time) in South Africa.
+ */
+function fakeSheetsService(tabs, tables, calls) {
+  return {
+    Spreadsheets: {
+      get: (spreadsheetId, params) => {
+        calls.push({ method: "get", spreadsheetId: spreadsheetId, params: params });
+        return {
+          sheets: Object.keys(tabs).map((name) => {
+            const table = tables[name];
+            return {
+              properties: { sheetId: tabs[name].getSheetId() },
+              tables: table
+                ? [
+                    {
+                      tableId: table.tableId,
+                      name: name,
+                      columnProperties: table.columnNames.map((columnName, i) => ({
+                        columnIndex: i,
+                        columnName: columnName,
+                      })),
+                    },
+                  ]
+                : undefined,
+            };
+          }),
+        };
+      },
+      batchUpdate: (body, spreadsheetId) => {
+        calls.push({ method: "batchUpdate", spreadsheetId: spreadsheetId, body: body });
+        body.requests.forEach((request) => {
+          const append = request.appendCells;
+          const tabName = Object.keys(tables).find((n) => tables[n].tableId === append.tableId);
+          if (!tabName) throw new Error("No table with id " + append.tableId);
+          append.rows.forEach((row) => {
+            tabs[tabName].rows.push(row.values.map(cellDataToValue));
+          });
+        });
+        return {};
+      },
+    },
+  };
+}
+
+/** Turns a Sheets API CellData object back into what getValues() would give. */
+function cellDataToValue(cell) {
+  const v = cell.userEnteredValue;
+  if (!v) return "";
+  if (v.stringValue !== undefined) return v.stringValue;
+  if (v.boolValue !== undefined) return v.boolValue;
+  const format = cell.userEnteredFormat && cell.userEnteredFormat.numberFormat;
+  if (format && (format.type === "DATE" || format.type === "DATE_TIME")) {
+    // Serial days since 30 Dec 1899, as South African wall-clock time.
+    const wallClockMs = (v.numberValue - 25569) * 86400000;
+    return new Date(Math.round(wallClockMs) - 2 * 3600000);
+  }
+  return v.numberValue;
 }
 
 /**

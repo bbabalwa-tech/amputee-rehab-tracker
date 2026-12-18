@@ -49,38 +49,114 @@
 
       <div id="dashboard" hidden>
         <section aria-label="Summary">
+          <!-- The four tiles after the first are buttons: pressing one opens
+               the detail panel below with the patients behind that number.
+               Pressing the same tile again closes it. -->
           <ul class="tiles">
             <li class="tile tone-neutral">
               <p class="tile-number" id="active-count"></p>
               <p class="tile-label">Total active patients</p>
             </li>
-            <li class="tile tone-amber">
-              <p class="tile-number" id="due-soon-count"></p>
-              <p class="tile-label">Due in next 7 days</p>
+            <li>
+              <button
+                type="button"
+                class="tile tile-button tone-amber"
+                data-panel="due-soon"
+                aria-expanded="false"
+                aria-controls="detail-panel"
+              >
+                <span class="tile-number" id="due-soon-count"></span>
+                <span class="tile-label">Due in next 7 days</span>
+                <span class="tile-hint" aria-hidden="true">Show who</span>
+              </button>
             </li>
-            <!-- A count to watch. These patients are not in the table below yet:
-                 the table lists only follow-ups more than 7 days late. -->
-            <li class="tile tone-amber">
-              <p class="tile-number" id="recently-due-count"></p>
-              <p class="tile-label">Recently due</p>
-              <p class="tile-sublabel">1 to 7 days late</p>
+            <li>
+              <button
+                type="button"
+                class="tile tile-button tone-amber"
+                data-panel="recently-due"
+                aria-expanded="false"
+                aria-controls="detail-panel"
+              >
+                <span class="tile-number" id="recently-due-count"></span>
+                <span class="tile-label">Recently due</span>
+                <span class="tile-sublabel">1 to 7 days late</span>
+                <span class="tile-hint" aria-hidden="true">Show who</span>
+              </button>
             </li>
-            <li class="tile tone-red">
-              <p class="tile-number" id="overdue-count"></p>
-              <p class="tile-label">More than 7 days late</p>
-              <p class="tile-note" id="in-trouble-note"></p>
+            <li>
+              <button
+                type="button"
+                class="tile tile-button tone-red"
+                data-panel="overdue"
+                aria-expanded="false"
+                aria-controls="detail-panel"
+              >
+                <span class="tile-number" id="overdue-count"></span>
+                <span class="tile-label">More than 7 days late</span>
+                <span class="tile-note" id="in-trouble-note"></span>
+                <span class="tile-hint" aria-hidden="true">Show who</span>
+              </button>
             </li>
-            <li class="tile tone-neutral" id="success-rate-tile">
-              <p class="tile-number" id="success-rate"></p>
-              <p class="tile-label">30-day contact success rate</p>
+            <li>
+              <button
+                type="button"
+                class="tile tile-button tone-neutral"
+                id="success-rate-tile"
+                data-panel="success-rate"
+                aria-expanded="false"
+                aria-controls="detail-panel"
+              >
+                <span class="tile-number" id="success-rate"></span>
+                <span class="tile-label">30-day contact success rate</span>
+                <span class="tile-hint" aria-hidden="true">How it works</span>
+              </button>
             </li>
           </ul>
+
+          <!-- The detail panel for whichever tile is pressed. app.js fills it. -->
+          <section class="detail-panel" id="detail-panel" aria-labelledby="detail-title" hidden>
+            <div class="detail-header">
+              <h2 class="detail-title" id="detail-title"></h2>
+              <button type="button" class="button button-quiet" id="detail-close-button">
+                Close
+              </button>
+            </div>
+            <p class="detail-intro" id="detail-intro"></p>
+            <ul class="detail-list" id="detail-list"></ul>
+          </section>
         </section>
 
         <section aria-labelledby="overdue-heading">
           <h2 id="overdue-heading">Patients needing contact</h2>
+
+          <!-- Search and practitioner filter. Both apply together. -->
+          <div class="toolbar" id="overdue-toolbar">
+            <div class="toolbar-field toolbar-search">
+              <label class="visually-hidden" for="search-input">Search patients</label>
+              <input
+                type="search"
+                id="search-input"
+                class="input"
+                placeholder="Search patients..."
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+            <div class="toolbar-field">
+              <label class="visually-hidden" for="practitioner-filter">Practitioner</label>
+              <select id="practitioner-filter" class="input">
+                <option value="">All practitioners</option>
+              </select>
+            </div>
+            <p class="toolbar-count" id="filter-count" role="status"></p>
+          </div>
+
           <p class="empty-message" id="no-overdue-message" hidden>
             No overdue patients. Well done.
+          </p>
+          <p class="empty-message" id="no-match-message" hidden>
+            No patients match your search and filter.
           </p>
           <table class="overdue-table" id="overdue-table">
             <thead>
@@ -92,6 +168,7 @@
                 <th scope="col" class="numeric">Days overdue</th>
                 <th scope="col">Tier</th>
                 <th scope="col">Assigned practitioner</th>
+                <th scope="col">Log a call</th>
               </tr>
             </thead>
             <tbody id="overdue-rows"></tbody>
@@ -99,6 +176,9 @@
         </section>
       </div>
     </main>
+
+    <!-- One message at a time slides up here after a quick action. -->
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
     <footer class="site-footer">
       <div class="container">

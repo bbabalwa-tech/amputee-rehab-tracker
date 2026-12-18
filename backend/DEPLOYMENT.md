@@ -14,9 +14,50 @@ URL alone gives nobody access: every request must carry a Google sign-in
 token for an email that is active on the **Staff** tab of the Sheet.
 
 - **POST** (what the dashboard page sends) runs `doPost`. The body says what
-  to do (`getDashboard` or `addPatient`) and carries the sign-in token.
+  to do (`getDashboard`, `addPatient` or `addFollowup`) and carries the
+  sign-in token. See "What this web app accepts" below.
 - **GET** (opening the URL in a browser) runs `doGet`, which always answers
   with a refusal and shows no patient data.
+
+## What this web app accepts
+
+Every request is a POST whose body is one JSON object. Every body carries
+`id_token`, the Google sign-in token of a staff member who is active on the
+Staff tab. Without it nothing is read or written. The `action` field says
+what to do:
+
+| `action`       | What it does                                      | Other fields in the body           | Answer when it works                                   |
+| -------------- | ------------------------------------------------- | ---------------------------------- | ------------------------------------------------------ |
+| `getDashboard` | Reads the numbers and lists for the dashboard     | none                               | `ok: true` with the counts and patient lists           |
+| `addPatient`   | Adds one row to the **Patients** tab              | `patient`: the patient's fields    | `ok: true` and the new `patient_id`                    |
+| `addFollowup`  | Adds one row to the **Followups** tab             | `followup`: the follow-up's fields | `ok: true`, the new `followup_id` and `contact_logged` |
+| (none)         | Same as `addPatient`, so older callers still work | `patient`                          | as for `addPatient`                                    |
+
+Any other `action` is refused with "Unknown action" and nothing is written.
+
+Since Session 8 the dashboard page writes as well as reads: the **Called ✓**
+and **Attempted** buttons on a table row send `addFollowup`.
+
+### The `followup` fields
+
+- **Required:** `patient_id` (must already be on the Patients tab),
+  `scheduled_date` (`YYYY-MM-DD`), `followup_type` (one of `week_2`,
+  `week_6`, `month_3`, `month_6`, `year_1`, `ad_hoc`).
+- **To log a call:** `contact_successful` (`yes`, `no` or `partial`) together
+  with `contact_attempted_date` (`YYYY-MM-DD`). `contact_method` is one of
+  `phone`, `sms`, `home_visit`, `clinic_visit`, `next_of_kin`.
+- **Optional:** `socket_fit_ok`, `device_in_use`, `pain_reported`,
+  `skin_damage_reported` (`yes`, `no` or `unknown`), `action_needed`
+  (`none`, `book_fitting_adjustment`, `book_repair`, `home_visit`,
+  `escalate_clinical`) and `notes_free_text`.
+- **Filled by the server, never by the caller:** `followup_id`,
+  `completed_at` and `completed_by`. If a request sends them, they are
+  thrown away. They are only filled when a call was logged
+  (`contact_successful` is set); `completed_by` is the signed-in staff
+  member's email.
+
+Each saved follow-up also adds a `create_followup` row to the **Audit Log**
+tab.
 
 ## First-time setup
 
@@ -76,7 +117,9 @@ and the old one keeps running the old code.
 1. Paste the updated `backend/Code.gs` (and `backend/appsscript.json`, if it
    changed) into the editor and save.
 2. Run `testGetDashboardData` once (it only reads, so it adds no rows). If the
-   change needs new permissions, Google asks again.
+   change needs new permissions, Google asks again. If `appsscript.json`
+   changed, Google may ask again even when the list of permissions is the
+   same; tick every box.
 3. Click **Deploy** then **Manage deployments**.
 4. Select the `v1 add patient` deployment and click the pencil (**Edit**).
 5. Under **Version**, choose **New version**, then click **Deploy**.
@@ -284,6 +327,150 @@ pencil, choose `v3 sign-in and staff list` under **Version**, click
 **Deploy**. Sign-in stays on in that version. The Recently due tile then
 says **No data** until the fix is redeployed.
 
+## Session 8: interactive dashboard, follow-ups and real dates
+
+This change does three things:
+
+- adds the `addFollowup` action, which the new **Called ✓** and
+  **Attempted** buttons on the dashboard use
+- gives the dashboard search, a practitioner filter and a list behind each
+  tile
+- saves dates in the Sheet as real dates instead of text, and adds two
+  functions that convert the dates already there
+
+`appsscript.json` changed: it now switches on the **Google Sheets API**
+advanced service, which `addFollowup` needs to add a row inside the
+Followups Table (see the pull request for why). The permissions are the same
+three as before.
+
+Between merging (step 1) and redeploying (step 13), the dashboard still
+loads, but the tile lists say "This list appears once the updated web app is
+deployed" and the **Called ✓** and **Attempted** buttons answer
+"Not saved: ... Unknown action". Nothing is written in that time.
+
+1. On GitHub, wait for the **tests** and **lint** checks on the pull request
+   to go green, then click **Merge pull request**.
+2. Press **Ctrl+Shift+N** to open a private window (Edge: InPrivate, Chrome:
+   Incognito), open https://script.google.com, sign in as
+   blossworkflows@gmail.com, and open **Amputee Rehab Tracker Backend**.
+3. In another tab of the same window, open `backend/Code.gs` on the `main`
+   branch on GitHub and click **Copy raw file**. In the editor's `Code.gs`,
+   press **Ctrl+A**, **Ctrl+V**, then **Ctrl+S**.
+4. Do the same for `appsscript.json`: open `backend/appsscript.json` on
+   GitHub, **Copy raw file**, then in the editor open `appsscript.json`,
+   press **Ctrl+A**, **Ctrl+V**, **Ctrl+S**. (If the file is not in the
+   editor's file list, turn on **Show "appsscript.json" manifest file in
+   editor** under the gear icon, **Project Settings**.)
+5. Check it took: in the left sidebar, under **Services**, you now see
+   **Sheets**. If not, click the **+** next to **Services**, choose
+   **Google Sheets API**, keep version **v4** and identifier `Sheets`, and
+   click **Add**.
+6. In the function menu, choose `testGetDashboardData` and click **Run**. If
+   Google asks for permission, allow it as in "First-time setup" step 9.
+   The **Execution log** shows `"ok": true`.
+7. Run the date migration: follow "Run the date migration once after this
+   deploy" below, then come back here.
+8. In the function menu, choose `testAddFollowup` and click **Run**. The
+   **Execution log** shows `{"ok":true,"followup_id":"...","contact_logged":true}`.
+9. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**, tab **Followups**.
+   The last row of the Table (inside the coloured Table area, not below it)
+   is the new `ad_hoc` follow-up for the TEST patient, with today's date in
+   `scheduled_date` and `contact_attempted_date`, `yes`, `phone`, and your
+   email in `completed_by`.
+10. On the **Audit Log** tab, the last row is `create_followup` with the
+    same patient_id.
+11. If step 8 says the Sheets API service is off, repeat step 5. If it says
+    anything else, stop here and send the message in the task thread.
+12. Click **Deploy**, then **Manage deployments**. Select the
+    `v1 add patient` deployment, click the pencil (**Edit**), choose
+    **New version**, type `v5 interactive dashboard and follow-ups` as the
+    description, and click **Deploy**. Check the URL shown is the same as in
+    "Web app URL" above.
+13. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/, press
+    **Ctrl+Shift+R**, and sign in. Then check the dashboard as described in
+    "Checking the interactive dashboard" below.
+
+### Run the date migration once after this deploy
+
+Until now the backend saved dates as text (for example `'2025-07-24`), so
+the Sheet could not sort them as dates, show them as dd/mm/yyyy, or check
+them with a date rule. New rows are now saved as real dates. These two
+functions convert the rows that are already there. They only change cells
+that hold a date written as text; anything else is left alone and listed.
+
+**It is safe to run them again.** A cell that already holds a real date is
+skipped, so a second run reports `changed: 0`.
+
+1. In the Apps Script editor for **Amputee Rehab Tracker Backend**, choose
+   `migrateTextDatesToRealDates` in the function menu and click **Run**.
+2. In the **Execution log**, read the line that starts `Patients: changed`.
+   It says how many cells were changed, skipped (already dates), blank and
+   unreadable. With the Demo Clinic data, about 90 cells change. The
+   result below it should say `"ok": true` and `"unreadable": []`.
+3. Choose `migrateFollowupDatesToRealDates` and click **Run**. The log line
+   starts `Followups: changed`. With the Demo Clinic data, the
+   `completed_at` values change; `scheduled_date` and
+   `contact_attempted_date` were already real dates, so they are skipped.
+4. If `format_problems` in either result is not empty, it names a column
+   whose display format could not be set. This is expected for the Table's
+   `scheduled_date` column, which has its own date type. The values are
+   still converted. To show that column as dd/mm/yyyy, in the Sheet click
+   the arrow on the `scheduled_date` column header, choose
+   **Edit column type**, and pick the date format you want.
+5. If `unreadable` is not empty, each entry gives the row, column and value
+   that could not be read as a date (for example a typo such as
+   `2025-13-01`). Fix those cells by hand in the Sheet, then run the
+   function again.
+6. Run both functions once more. Both should report `changed: 0`. That
+   proves every date was converted.
+7. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**. On the
+   **Patients** tab, `date_of_birth`, `amputation_date`, `assessment_date`,
+   `fitting_date` and `consent_signed_date` show as dd/mm/yyyy (for example
+   `24/07/2025`), and `created_at` and `updated_at` show the date and time.
+   The dd/mm/yyyy order comes from the Sheet's **United Kingdom** locale
+   under **File**, **Settings**. Double-click one of the cells: a calendar
+   pops up, which shows it is a real date.
+
+### Checking the interactive dashboard
+
+1. **Tiles:** on 18 to 21 Dec 2026 they read 12 active, 1 due in the next 7
+   days, 1 recently due, 6 more than 7 days late, 100% success rate. (Active
+   is 12 because the TEST row added on 18 Dec counts as active.)
+2. **Drill-down:** click **Due in next 7 days**. A panel opens under the
+   tiles listing DEMO Grace Adams (week 6, due 21 Dec). Click **Recently
+   due**: the panel swaps to DEMO Themba Nkosi. Click **Recently due**
+   again: the panel closes. Click the success rate tile: the panel explains
+   the rate and how many calls it is based on.
+3. **Search:** type `ayanda` in **Search patients...**. Only DEMO Ayanda
+   Mthembu's row stays. Try part of a phone number, such as `0790`.
+4. **Filter:** choose **DEMO Practitioner A** in the practitioner list. Only
+   their patients stay. Search and filter work together. Clear both.
+5. **Keyboard:** press **Tab** from the top of the page. Every tile, the
+   search box, the filter and each row's buttons get a yellow focus outline.
+   **Enter** or **Space** on a tile opens its panel.
+6. **Attempted:** on DEMO Ayanda Mthembu's row, click **Attempted**, then
+   **No**. A toast at the bottom says the call was saved and the row stays.
+7. **Called:** on the same row, click **Called ✓**. The button shows a
+   spinner, a toast says "Saved: DEMO Ayanda Mthembu was reached.", the row
+   fades out, and a few seconds later the numbers refresh (more than 7 days
+   late goes from 6 to 5).
+8. **Sheet:** the **Followups** tab has two new rows in the Table for that
+   patient (`no`, then `yes`), and the **Audit Log** has two
+   `create_followup` rows.
+9. **Phone:** open the page on your phone, sign in, and repeat steps 2 and 3.
+
+Steps 6 to 8 change the demo data: DEMO Ayanda Mthembu's week 6 follow-up
+now counts as done. That is fine for demo data. To undo it, delete those two
+rows from the Followups Table (not the Audit Log rows).
+
+### If something goes wrong
+
+Go back to the previous version: **Deploy**, **Manage deployments**, the
+pencil, choose `v4 recently due tile` under **Version**, click **Deploy**.
+The dates that were converted stay as real dates, and the old version reads
+them correctly, because the dashboard has accepted real date cells since
+Session 5.
+
 ## Adding and removing staff
 
 The **Staff** tab in the clinic's Sheet is the list of everyone who may use
@@ -322,6 +509,40 @@ tells curl to follow it.
 Adding a test patient now happens with `testAddPatient` in the Apps Script
 editor (it runs inside your account, so it needs no token).
 
+### Adding a follow-up from the command line
+
+This needs a real sign-in token, so you can see the server accept a write
+from outside the page. The token is valid for one hour and lets whoever has
+it use the tracker as you, so never paste it in a chat, email or file you
+keep.
+
+1. Open the dashboard page, sign in, then press **F12** (on your laptop:
+   **Fn+F12**) and click the **Console** tab.
+2. Type `idToken` and press **Enter**. Copy the long text it shows, without
+   the quote marks.
+3. Open **Notepad** and paste this, with `TOKEN` replaced by that text:
+
+```
+{"action":"addFollowup","id_token":"TOKEN","followup":{"patient_id":"b5b7a6b6-ee78-4ead-a352-d6391b9637b3","scheduled_date":"2026-12-18","followup_type":"ad_hoc","contact_successful":"yes","contact_method":"phone","contact_attempted_date":"2026-12-18","notes_free_text":"TEST follow-up from curl"}}
+```
+
+4. Save it as `body.json` in your **Downloads** folder (in the save box,
+   set **Save as type** to **All files**).
+5. Open **Command Prompt**, type `cd Downloads` and press **Enter**.
+6. Run this, with `URL` replaced by the web app URL:
+
+```
+curl -L -d @body.json "URL"
+```
+
+7. The reply is `{"ok":true,"followup_id":"...","contact_logged":true}`, and
+   the Followups Table has a new row for TEST Fake Patient.
+8. Delete `body.json` afterwards, because it holds your token.
+
+To see a refusal, change `ad_hoc` to `monthly` and run step 6 again. The
+reply is `"ok":false` with "followup_type must be one of: week_2, week_6,
+month_3, month_6, year_1, ad_hoc." and nothing is written.
+
 ## Running the offline tests
 
 These check the dashboard counting and the sign-in rules on your own computer
@@ -335,7 +556,7 @@ with made-up rows. No Google account or internet is needed. They need Node.js
 npm test
 ```
 
-3. The last lines should say `# pass 35` and `# fail 0`.
+3. The last lines should say `# pass 58` and `# fail 0`.
 
 ## Security
 
@@ -352,5 +573,11 @@ npm test
   `denied`. Requests with no token or a fake one are refused without a log
   row, so nobody can fill the Sheet with junk rows.
 - Dashboard reads are not written to the Audit Log yet (planned for V2).
+- The dashboard can now write: each **Called ✓** or **Attempted** press adds
+  one Followups row and one Audit Log row, recorded under the signed-in
+  staff member's email. Follow-up rows are only ever added, never changed or
+  deleted, so the history of every call stays.
+- Values that people type are saved as plain text, never as formulas. A
+  name typed as `=HYPERLINK(...)` is shown as that text and never runs.
 - Still use fake patients only until the POPIA steps in section 5 of the V1
   build spec are done, starting with a signed Operator Agreement.
