@@ -617,3 +617,111 @@ test("21. a call logged before the due date: Yes closes the follow-up for good, 
   const calledEarly = dashboardFor(patients, earlyYes, tenDaysLater);
   assert.equal(calledEarly.due_soon + calledEarly.recently_due + calledEarly.overdue_count, 0);
 });
+
+// ---------------------------------------------------------------------------
+// all_active_patients: the list behind the "Total active patients" tile
+// ---------------------------------------------------------------------------
+test("22. all active patients: sorted A to Z ignoring capitals, same names by id", () => {
+  const data = dashboardFor(
+    [
+      ["p3", "Thabo Mokoena", "0820000003", "active", "Dr B"],
+      ["p1", "johannes van Wyk", "0820000001", "active", "Dr A"],
+      ["p4", "Alice Adams", "0820000004", "active", "Dr A"],
+      ["p2", "Alice Adams", "0820000002", "active", ""],
+    ],
+    []
+  );
+  assert.deepEqual(
+    data.all_active_patients.map((p) => [p.full_name, p.patient_id]),
+    [
+      ["Alice Adams", "p2"],
+      ["Alice Adams", "p4"],
+      ["johannes van Wyk", "p1"],
+      ["Thabo Mokoena", "p3"],
+    ]
+  );
+});
+
+test("23. all active patients: only status active, including patients with no follow-up at all", () => {
+  const data = dashboardFor(
+    [
+      ["p1", "Alice", "0820000001", "active", "Dr A"],
+      ["p2", "Bongi", "0820000002", "inactive", "Dr A"],
+      ["p3", "Cebo", "0820000003", "deceased", "Dr A"],
+      ["p4", "Dineo", "0820000004", "lost_to_follow_up", "Dr A"],
+      ["p5", "Emma", "0820000005", "", "Dr A"],
+      ["p6", "Fikile", "0820000006", " Active ", "Dr B"],
+    ],
+    // Only Alice has a follow-up. Fikile has none and must still be listed:
+    // finding a patient who is NOT on any queue is the point of this list.
+    [followup("a", "p1", -9, "")]
+  );
+  assert.deepEqual(
+    data.all_active_patients.map((p) => p.patient_id),
+    ["p1", "p6"]
+  );
+  // The tile's number and the list it opens always agree.
+  assert.equal(data.total_active_patients, data.all_active_patients.length);
+});
+
+test("24. all active patients: each row has exactly the four fields the list shows, cleaned", () => {
+  const code = loadCode({
+    now: NOW,
+    tabs: {
+      Patients: [
+        [
+          "patient_id",
+          "full_name",
+          "primary_phone",
+          "status",
+          "assigned_practitioner",
+          "date_of_birth",
+          "physical_address",
+          "amputation_cause",
+        ],
+        // The apostrophe keeps the leading 0 as text in the Sheet; the page
+        // must get the number without it. The clinical and address columns
+        // must not travel to the page.
+        [
+          " p1 ",
+          " Alice Adams ",
+          "'0820000001",
+          "active",
+          " Dr A ",
+          "1960-01-01",
+          "1 Main Rd",
+          "diabetes",
+        ],
+      ],
+      Followups: [FOLLOWUP_HEADERS],
+      "Audit Log": [["timestamp", "user_email", "action", "patient_id", "tab_affected", "details"]],
+    },
+  });
+  const data = JSON.parse(JSON.stringify(code.getDashboardData()));
+  assert.deepEqual(data.all_active_patients, [
+    {
+      patient_id: "p1",
+      full_name: "Alice Adams",
+      primary_phone: "0820000001",
+      assigned_practitioner: "Dr A",
+    },
+  ]);
+});
+
+test("25. all active patients: no cap, every active patient is listed", () => {
+  const patients = [];
+  for (let i = 0; i < 120; i++) {
+    const n = String(i).padStart(3, "0");
+    patients.push(["p" + n, "Patient " + n, "08200" + n, "active", "Dr A"]);
+  }
+  const data = dashboardFor(patients, []);
+  assert.equal(data.all_active_patients.length, 120);
+  assert.equal(data.total_active_patients, 120);
+  assert.equal(data.all_active_patients[0].full_name, "Patient 000");
+  assert.equal(data.all_active_patients[119].full_name, "Patient 119");
+});
+
+test("26. all active patients: empty Patients tab gives an empty list, not a missing one", () => {
+  const data = dashboardFor([], []);
+  assert.deepEqual(data.all_active_patients, []);
+});

@@ -15,7 +15,10 @@
  * which is what lets a clinic aim for no late calls at all.
  *
  * What the person can do on the page:
- *   - press a tile to see the patients behind that number (the detail panel)
+ *   - press a tile to see the patients behind that number (the detail panel).
+ *     The "Total active patients" tile lists every active patient, A to Z,
+ *     with a search box, so anyone can be found from here, not only the
+ *     patients who are due or late
  *   - press a patient's name (in the table or the panel) to open their record
  *   - search the table by name, phone or practitioner, and filter it by
  *     practitioner
@@ -30,7 +33,9 @@
  *   loadDashboard()       shows "loading", fetches the data, then shows it or an error
  *   renderDashboard()     puts the numbers and rows on the page
  *   search and filter     applyFilters() hides table rows that don't match
- *   detail panel          togglePanel() opens and closes the list under the tiles
+ *   detail panel          togglePanel() opens and closes the list under the tiles;
+ *                         renderAllActivePanel() and applyPanelSearch() run the
+ *                         searchable all-patients list
  *   logging a call        openCallPrompt() asks the question, saveCall() saves the answer
  *   format and helper functions
  *
@@ -105,8 +110,8 @@ const STATUS_BADGES = {
 // practitioner filter. null when nothing is loaded.
 let dashboardData = null;
 
-// Which tile's detail panel is open ("due-soon", "recently-due", "overdue",
-// "success-rate"), or null when it is closed.
+// Which tile's detail panel is open ("all-active", "due-soon", "recently-due",
+// "overdue", "success-rate"), or null when it is closed.
 let openPanel = null;
 
 // The "Did you reach them?" question that is open, or null. Only one can be
@@ -121,6 +126,7 @@ let openPanel = null;
 let callPrompt = null;
 
 let searchTimer = null;
+let panelSearchTimer = null;
 
 // ---------------------------------------------------------------------------
 // 2. Start up
@@ -151,6 +157,7 @@ function clearDashboard() {
   document.getElementById("detail-list").replaceChildren();
   togglePanel(null);
   document.getElementById("search-input").value = "";
+  document.getElementById("detail-search-input").value = "";
   fillPractitionerFilter([]);
   document.getElementById("last-updated").textContent = "Not loaded yet";
 }
@@ -319,6 +326,10 @@ function setUpDashboardControls() {
     searchTimer = setTimeout(applyFilters, SEARCH_DELAY_MS);
   });
   document.getElementById("practitioner-filter").addEventListener("change", applyFilters);
+  document.getElementById("detail-search-input").addEventListener("input", () => {
+    clearTimeout(panelSearchTimer);
+    panelSearchTimer = setTimeout(applyPanelSearch, SEARCH_DELAY_MS);
+  });
 
   // The "i" on the overdue tile. It sits beside the tile button, not inside
   // it, because a button inside a button is not allowed in HTML.
@@ -425,7 +436,12 @@ function searchText(values) {
  * the open tile is pressed again (or when `name` is null).
  */
 function togglePanel(name) {
+  const previous = openPanel;
   openPanel = name && name !== openPanel ? name : null;
+  // A panel that has just opened starts with an empty search box. (When
+  // fresh numbers arrive, renderPanel runs again without coming through
+  // here, so a search the person is in the middle of is kept.)
+  if (openPanel !== previous) document.getElementById("detail-search-input").value = "";
   document.querySelectorAll(".tile-button").forEach((tile) => {
     const isOpen = tile.dataset.panel === openPanel;
     tile.setAttribute("aria-expanded", String(isOpen));
@@ -449,7 +465,16 @@ function renderPanel(name) {
   const data = dashboardData || {};
   const list = document.getElementById("detail-list");
   list.replaceChildren();
+  // The search box and the scrolling list belong to the all-patients panel
+  // only; renderAllActivePanel turns them back on.
+  document.getElementById("detail-search").hidden = true;
+  document.getElementById("detail-no-match").hidden = true;
+  list.classList.remove("detail-list-scroll");
 
+  if (name === "all-active") {
+    renderAllActivePanel(data.all_active_patients);
+    return;
+  }
   if (name === "success-rate") {
     setText("detail-title", "30-day contact success rate");
     setText("detail-intro", successRateExplanation(data));
@@ -531,6 +556,81 @@ function makePanelItem(row, when) {
   );
   item.append(top, meta);
   return item;
+}
+
+/**
+ * The "Total active patients" panel: every active patient, A to Z (the
+ * server sorts them), with a search box on top. Each row is the patient's
+ * name (a link to their record), their phone (tap to call) and their
+ * practitioner. The list scrolls inside the panel, so a clinic with hundreds
+ * of patients doesn't push the contact table far down the page.
+ */
+function renderAllActivePanel(rows) {
+  const list = document.getElementById("detail-list");
+  setText("detail-title", "All active patients");
+
+  if (!Array.isArray(rows)) {
+    // The web app is still on the version before this page was updated.
+    setText("detail-intro", "This list appears once the updated web app is deployed.");
+    return;
+  }
+  if (rows.length === 0) {
+    setText("detail-intro", "No active patients yet.");
+    return;
+  }
+  setText(
+    "detail-intro",
+    plural(rows.length, "active patient") + ", A to Z. Press a name to open their record."
+  );
+  document.getElementById("detail-search").hidden = false;
+  list.classList.add("detail-list-scroll");
+  rows.forEach((row) => list.appendChild(makeAllActiveItem(row)));
+  applyPanelSearch();
+}
+
+/** One row of the all-patients list: name on top, then phone and practitioner. */
+function makeAllActiveItem(row) {
+  const item = document.createElement("li");
+  item.className = "detail-item";
+  // What the panel's search box looks through: the same three things, and
+  // the same matching rules, as the search box over the contact table.
+  item.dataset.search = searchText([row.full_name, row.primary_phone, row.assigned_practitioner]);
+
+  const top = document.createElement("div");
+  top.className = "detail-item-top";
+  const name = makePatientLink(row);
+  name.classList.add("detail-name");
+  top.append(name);
+
+  const meta = document.createElement("div");
+  meta.className = "detail-meta";
+  meta.append(
+    makePhoneLink(row.primary_phone),
+    document.createTextNode(" · " + (row.assigned_practitioner || "Not assigned"))
+  );
+  item.append(top, meta);
+  return item;
+}
+
+/**
+ * Hides the all-patients rows that don't match the panel's search box. Like
+ * the table search, it ignores capitals and spaces, so "082 000" finds
+ * 0820001234 and "van wyk" finds "Johannes van Wyk".
+ */
+function applyPanelSearch() {
+  if (openPanel !== "all-active") return;
+  const query = searchText([document.getElementById("detail-search-input").value]);
+  const rows = Array.from(document.getElementById("detail-list").children);
+
+  let shown = 0;
+  rows.forEach((item) => {
+    item.hidden = query !== "" && !item.dataset.search.includes(query);
+    if (!item.hidden) shown++;
+  });
+
+  document.getElementById("detail-no-match").hidden = !(rows.length > 0 && shown === 0);
+  document.getElementById("detail-search-count").textContent =
+    query !== "" && rows.length > 0 ? "Showing " + shown + " of " + rows.length : "";
 }
 
 /** The success rate panel's text, using the call counts the server sends. */

@@ -201,6 +201,60 @@ test("active staff member: gets the dashboard and who they are signed in as", ()
   assert.equal(answer.total_active_patients, 0);
 });
 
+test("dashboard load: writes one view_dashboard row naming who and how many, not the details", () => {
+  const code = setup([staffRow("nurse@clinic.org", "staff", "yes")]);
+  code.tabs.Patients.rows.push(
+    ["p1", "Alice Adams", "0820000001", "active", OWNER],
+    ["p2", "Bongi Dube", "0820000002", "active", OWNER],
+    ["p3", "Cebo Zulu", "0820000003", "inactive", OWNER]
+  );
+  const answer = post(code, { action: "getDashboard", id_token: "token-for:nurse@clinic.org" });
+  assert.equal(answer.ok, true);
+
+  const audit = code.tabs["Audit Log"].rows;
+  assert.equal(audit.length, 2, "header plus exactly one new row");
+  const [timestamp, email, action, patientId, tabs, details] = audit[1];
+  // Stored as a real date-time cell (see appendByHeaders_), at "now".
+  assert.equal(new Date(timestamp).getTime(), NOW.getTime());
+  assert.equal(email, "'nurse@clinic.org");
+  assert.equal(action, "'view_dashboard");
+  assert.equal(patientId, ""); // one load covers many patients
+  assert.equal(tabs, "'Patients, Followups");
+  assert.equal(
+    details,
+    "'getDashboard (Demo Clinic): loaded the dashboard with 2 active patients listed"
+  );
+  // Only the fact of the read: no name or phone number in the log.
+  assert.doesNotMatch(audit[1].join(" "), /Alice|Bongi|082/);
+});
+
+test("dashboard load: every request is logged, a reload and the refresh after a call included", () => {
+  const code = setup([staffRow("nurse@clinic.org", "staff", "yes")]);
+  const body = { action: "getDashboard", id_token: "token-for:nurse@clinic.org" };
+  post(code, body);
+  post(code, body);
+  post(code, Object.assign({ skip_audit: true }, body)); // the page can't switch the log off
+  const actions = code.tabs["Audit Log"].rows.slice(1).map((row) => row[2]);
+  assert.deepEqual(actions, ["'view_dashboard", "'view_dashboard", "'view_dashboard"]);
+});
+
+test("dashboard load: if the Audit Log can't be written, no patient data is sent", () => {
+  const code = setup([staffRow("nurse@clinic.org", "staff", "yes")]);
+  code.tabs.Patients.rows.push(["p1", "Alice Adams", "0820000001", "active", OWNER]);
+  delete code.tabs["Audit Log"]; // the tab was renamed or deleted
+  const answer = post(code, { action: "getDashboard", id_token: "token-for:nurse@clinic.org" });
+  assert.equal(answer.ok, false);
+  assert.match(answer.error, /Audit Log/);
+  assert.equal(answer.all_active_patients, undefined);
+  assert.equal(answer.total_active_patients, undefined);
+});
+
+test("dashboard load: running testGetDashboardData in the editor writes nothing", () => {
+  const code = setup([staffRow("nurse@clinic.org", "staff", "yes")]);
+  code.testGetDashboardData();
+  assert.equal(code.tabs["Audit Log"].rows.length, 1);
+});
+
 test("active staff member: adding a patient records them, not the owner", () => {
   const code = setup([staffRow("nurse@clinic.org", "staff", "yes")]);
   const answer = post(code, {

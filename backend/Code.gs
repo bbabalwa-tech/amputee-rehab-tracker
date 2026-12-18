@@ -1253,11 +1253,17 @@ function rowForPage_(row, columns, timeZone) {
  * their family. The success rate counts every call made (each row with a
  * contact_attempted_date), for any patient.
  *
+ * all_active_patients lists every active patient, A to Z by name, whether or
+ * not they have a follow-up due. It is what the "Total active patients" tile
+ * opens, so a clinician can find anyone from the dashboard. It has no cap:
+ * a clinic with 500 active patients gets 500 rows. Each row carries only
+ * what that list shows (id, name, phone, practitioner), nothing clinical.
+ *
  * @return {Object} { ok: true, total_active_patients, due_soon, recently_due,
  *   overdue_count, critical_count, contact_success_rate_30d,
  *   contact_attempts_30d, contact_successes_30d, overdue_patients,
  *   due_soon_patients, recently_due_patients, critical_patients,
- *   generated_at } or { ok: false, error: "..." }
+ *   all_active_patients, generated_at } or { ok: false, error: "..." }
  */
 function getDashboardData() {
   try {
@@ -1283,6 +1289,45 @@ function getDashboardData() {
 }
 
 /**
+ * Writes one "view_dashboard" row to the Audit Log for a dashboard load by a
+ * signed-in staff member. The V1 spec (section 2, Tab 3) asks for every read
+ * of patient data to be logged, and the dashboard answer carries the name
+ * and phone of every active patient (all_active_patients).
+ *
+ * doPost calls this on every getDashboard request: the first load, a reload,
+ * and the quiet refresh the page does after a call is saved. The page could
+ * ask to skip the log for that refresh, but then anyone with a valid sign-in
+ * could fetch the whole patient list without leaving a trace, so the server
+ * logs every request it answers.
+ *
+ * Like view_patient, only the fact of the read is logged (who, when, how
+ * many patients), never the names or numbers shown. patient_id is blank
+ * because one load covers many patients.
+ *
+ * testGetDashboardData in the editor does not come through here, so running
+ * it writes nothing.
+ *
+ * @param {string} actorEmail  The signed-in staff member's email.
+ * @param {Object} data        getDashboardData()'s answer, for the counts.
+ */
+function recordDashboardView_(actorEmail, data) {
+  const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+  appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+    timestamp: new Date().toISOString(),
+    user_email: actorEmail,
+    action: "view_dashboard",
+    patient_id: "",
+    tab_affected: CONFIG.PATIENTS_TAB + ", " + CONFIG.FOLLOWUPS_TAB,
+    details:
+      "getDashboard (" +
+      CONFIG.TENANT_NAME +
+      "): loaded the dashboard with " +
+      plural_(data.all_active_patients.length, "active patient") +
+      " listed",
+  });
+}
+
+/**
  * Does the counting. It gets plain lists of row objects and a "today" day
  * number, and touches no Google service, so the offline Node tests can run it
  * with made-up rows and any date they like.
@@ -1295,7 +1340,15 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
     if (id) patientsById[id] = p;
   });
 
-  const totalActive = patients.filter(isActive_).length;
+  const allActiveRows = patients.filter(isActive_).map(function (p) {
+    return {
+      patient_id: cleanText_(p.patient_id),
+      full_name: cleanText_(p.full_name),
+      primary_phone: cleanText_(p.primary_phone),
+      assigned_practitioner: cleanText_(p.assigned_practitioner),
+    };
+  });
+  sortByName_(allActiveRows);
   let attempts30d = 0;
   let successes30d = 0;
 
@@ -1376,7 +1429,7 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
   const cap = DASHBOARD.MAX_OVERDUE_ROWS;
   return {
     ok: true,
-    total_active_patients: totalActive,
+    total_active_patients: allActiveRows.length,
     due_soon: dueSoonRows.length,
     recently_due: recentlyDueRows.length,
     overdue_count: overdueRows.length, // critical follow-ups are counted here too
@@ -1389,8 +1442,24 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
     due_soon_patients: dueSoonRows.slice(0, cap),
     recently_due_patients: recentlyDueRows.slice(0, cap),
     critical_patients: criticalRows.slice(0, cap),
+    all_active_patients: allActiveRows, // no cap: every active patient
     generated_at: null, // getDashboardData() fills this in
   };
+}
+
+/**
+ * Sorts list rows A to Z by full_name, ignoring capitals, so "van Wyk" sits
+ * among the Vs and not after every capitalised name. Two patients with the
+ * same name are put in patient_id order, so the list doesn't swap them
+ * around between page loads.
+ */
+function sortByName_(rows) {
+  rows.sort(function (a, b) {
+    const nameA = a.full_name.toLowerCase();
+    const nameB = b.full_name.toLowerCase();
+    if (nameA !== nameB) return nameA < nameB ? -1 : 1;
+    return a.patient_id < b.patient_id ? -1 : a.patient_id > b.patient_id ? 1 : 0;
+  });
 }
 
 /** Sorts list rows by a day count (smallest first if ascending), then by name. */
@@ -1951,7 +2020,12 @@ function handleRequest_(body) {
 
     if (request.action === "getDashboard") {
       const data = getDashboardData();
-      if (data.ok) data.signed_in_as = access.email;
+      if (!data.ok) return data;
+      // Logged before the data goes back: if the Audit Log can't be written,
+      // this throws and the catch below answers with an error instead of
+      // the patient list, so no unlogged read of patient data gets out.
+      recordDashboardView_(access.email, data);
+      data.signed_in_as = access.email;
       return data;
     }
     if (request.action === "addFollowup") {

@@ -55,13 +55,23 @@
 
       <div id="dashboard" hidden>
         <section aria-label="Summary">
-          <!-- The four tiles after the first are buttons: pressing one opens
-               the detail panel below with the patients behind that number.
-               Pressing the same tile again closes it. -->
+          <!-- Every tile is a button: pressing one opens the detail panel
+               below with the patients behind that number (or, for the success
+               rate, how it is worked out). Pressing the same tile again
+               closes it. -->
           <ul class="tiles">
-            <li class="tile tone-neutral">
-              <p class="tile-number" id="active-count"></p>
-              <p class="tile-label">Total active patients</p>
+            <li>
+              <button
+                type="button"
+                class="tile tile-button tone-neutral"
+                data-panel="all-active"
+                aria-expanded="false"
+                aria-controls="detail-panel"
+              >
+                <span class="tile-number" id="active-count"></span>
+                <span class="tile-label">Total active patients</span>
+                <span class="tile-hint" aria-hidden="true">Show who</span>
+              </button>
             </li>
             <li>
               <button
@@ -131,6 +141,27 @@
               </button>
             </div>
             <p class="detail-intro" id="detail-intro"></p>
+            <!-- Search box for the "Total active patients" list only. app.js
+                 shows it for that panel and hides it for the others. -->
+            <div class="toolbar detail-search" id="detail-search" hidden>
+              <div class="toolbar-field toolbar-search">
+                <label class="visually-hidden" for="detail-search-input">
+                  Search active patients by name, phone or practitioner
+                </label>
+                <input
+                  type="search"
+                  id="detail-search-input"
+                  class="input"
+                  placeholder="Search by name, phone or practitioner..."
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </div>
+              <p class="toolbar-count" id="detail-search-count" role="status"></p>
+            </div>
+            <p class="empty-message" id="detail-no-match" hidden>
+              No active patients match your search.
+            </p>
             <ul class="detail-list" id="detail-list"></ul>
           </section>
         </section>
