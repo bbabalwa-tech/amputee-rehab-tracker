@@ -527,3 +527,54 @@ test("19. rows for the same planned contact count once, and a yes row closes it"
   assert.equal(data.contact_successes_30d, 1);
   assert.equal(data.contact_success_rate_30d, 33);
 });
+
+test("20. the contact table: overdue rows then recently due rows stay most late first, and Called works on both", () => {
+  // The dashboard page (app.js contactTableRows) shows overdue_patients and
+  // then recently_due_patients in one table, and its Called and Attempted
+  // buttons send each row's patient_id, followup_type and scheduled_date.
+  // This checks the backend answer gives the page what that needs.
+  const patients = [
+    ["p1", "Alice", "0820000001", "active", "Dr A"],
+    ["p2", "Bongi", "0820000002", "active", "Dr B"],
+  ];
+  const followups = [
+    followup("a", "p1", -8, "", undefined, "week_6"), // 8 days late: overdue, the least late
+    followup("b", "p2", -30, "", undefined, "month_3"), // in trouble
+    followup("c", "p2", -7, "", undefined, "week_2"), // 7 days late: recently due, the most late
+    followup("d", "p1", -1, "", undefined, "week_2"), // 1 day late: recently due
+  ];
+  const data = dashboardFor(patients, followups);
+  const table = data.overdue_patients
+    .map((r) => [r.full_name, r.days_overdue])
+    .concat(data.recently_due_patients.map((r) => [r.full_name, r.days_late]));
+  assert.deepEqual(table, [
+    ["Bongi", 30],
+    ["Alice", 8],
+    ["Bongi", 7],
+    ["Alice", 1],
+  ]);
+  assert.deepEqual(data.recently_due_patients[0], {
+    patient_id: "p2",
+    full_name: "Bongi",
+    primary_phone: "0820000002",
+    assigned_practitioner: "Dr B",
+    followup_type: "week_2",
+    scheduled_date: daysFromToday(-7),
+    days_late: 7,
+  });
+
+  // Pressing Called on Bongi's recently due row saves a "yes" row with the
+  // same patient, type and scheduled date. That closes it: the Recently due
+  // count drops and the overdue numbers stay the same.
+  const afterCall = dashboardFor(
+    patients,
+    followups.concat([followup("call", "p2", -7, "yes", 0, "week_2")])
+  );
+  assert.equal(data.recently_due, 2);
+  assert.equal(afterCall.recently_due, 1);
+  assert.deepEqual(
+    afterCall.recently_due_patients.map((r) => r.full_name),
+    ["Alice"]
+  );
+  assert.equal(afterCall.overdue_count, data.overdue_count);
+});

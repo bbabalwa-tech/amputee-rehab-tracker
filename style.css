@@ -515,7 +515,7 @@ h2 {
   }
 }
 
-/* Tier badges */
+/* Status badges in the table */
 .badge {
   display: inline-block;
   padding: 0.1rem 0.6rem;
@@ -532,6 +532,11 @@ h2 {
 
 .badge-in-trouble {
   background: var(--colour-dark-red);
+}
+
+/* 1 to 7 days late. The darker amber keeps the white text easy to read. */
+.badge-recently-due {
+  background: var(--colour-amber);
 }
 
 /* ------------------------------------------------------------------ */
