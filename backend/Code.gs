@@ -1289,6 +1289,45 @@ function getDashboardData() {
 }
 
 /**
+ * Writes one "view_dashboard" row to the Audit Log for a dashboard load by a
+ * signed-in staff member. The V1 spec (section 2, Tab 3) asks for every read
+ * of patient data to be logged, and the dashboard answer carries the name
+ * and phone of every active patient (all_active_patients).
+ *
+ * doPost calls this on every getDashboard request: the first load, a reload,
+ * and the quiet refresh the page does after a call is saved. The page could
+ * ask to skip the log for that refresh, but then anyone with a valid sign-in
+ * could fetch the whole patient list without leaving a trace, so the server
+ * logs every request it answers.
+ *
+ * Like view_patient, only the fact of the read is logged (who, when, how
+ * many patients), never the names or numbers shown. patient_id is blank
+ * because one load covers many patients.
+ *
+ * testGetDashboardData in the editor does not come through here, so running
+ * it writes nothing.
+ *
+ * @param {string} actorEmail  The signed-in staff member's email.
+ * @param {Object} data        getDashboardData()'s answer, for the counts.
+ */
+function recordDashboardView_(actorEmail, data) {
+  const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+  appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+    timestamp: new Date().toISOString(),
+    user_email: actorEmail,
+    action: "view_dashboard",
+    patient_id: "",
+    tab_affected: CONFIG.PATIENTS_TAB + ", " + CONFIG.FOLLOWUPS_TAB,
+    details:
+      "getDashboard (" +
+      CONFIG.TENANT_NAME +
+      "): loaded the dashboard with " +
+      plural_(data.all_active_patients.length, "active patient") +
+      " listed",
+  });
+}
+
+/**
  * Does the counting. It gets plain lists of row objects and a "today" day
  * number, and touches no Google service, so the offline Node tests can run it
  * with made-up rows and any date they like.
@@ -1981,7 +2020,12 @@ function handleRequest_(body) {
 
     if (request.action === "getDashboard") {
       const data = getDashboardData();
-      if (data.ok) data.signed_in_as = access.email;
+      if (!data.ok) return data;
+      // Logged before the data goes back: if the Audit Log can't be written,
+      // this throws and the catch below answers with an error instead of
+      // the patient list, so no unlogged read of patient data gets out.
+      recordDashboardView_(access.email, data);
+      data.signed_in_as = access.email;
       return data;
     }
     if (request.action === "addFollowup") {

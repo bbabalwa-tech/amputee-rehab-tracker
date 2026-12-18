@@ -91,7 +91,8 @@ Built so far:
 - Find any patient from the dashboard: the **Total active patients** tile
   opens every active patient, A to Z, with a search box (name, phone or
   practitioner). Each name opens that patient's record, whether or not
-  they have a follow-up due. 174 offline tests in all.
+  they have a follow-up due. Every dashboard load is written to the
+  Audit Log. 178 offline tests in all.
 
 Coming next:
 

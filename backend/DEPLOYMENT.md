@@ -942,6 +942,12 @@ This change:
   It opens the panel under the tiles with that list and a search box that
   finds patients by name, phone or practitioner. Each name opens the
   patient's record.
+- writes a `view_dashboard` row to the **Audit Log** tab for every
+  dashboard load: the first load, a reload, and the quiet refresh after a
+  call is saved. The row says who loaded it, when, and how many active
+  patients were listed, never their names or numbers. If the Audit Log
+  can't be written, the dashboard shows an error instead of the data.
+  Running `testGetDashboardData` in the editor writes no row.
 
 `appsscript.json` did not change, so Google asks for no new permission.
 
@@ -965,7 +971,7 @@ redeployed. Nothing is written wrongly either way.
    `"ok": true` and an `all_active_patients` list.
 4. Click **Deploy**, then **Manage deployments**, select the deployment,
    click the pencil (**Edit**), choose **New version**, type
-   `v9 all active patients list`, and click **Deploy**. The URL stays the
+   `v9 all active patients list and dashboard audit`, and click **Deploy**. The URL stays the
    same.
 5. Back on GitHub, when the **tests** and **lint** checks are green, click
    **Merge pull request**.
@@ -985,6 +991,13 @@ redeployed. Nothing is written wrongly either way.
    Their record opens.
 5. On a phone, the list scrolls inside the panel and each phone number
    opens the dialler.
+6. Open the Sheet **Amputee Rehab Tracker - Demo Clinic** and go to the
+   **Audit Log** tab. The newest rows are `view_dashboard`, one for each
+   time you loaded the page, with your email, **Patients, Followups**, and
+   details like "getDashboard (Demo Clinic): loaded the dashboard with 10
+   active patients listed". There is no name or phone number in them.
+7. Log a call from the dashboard table. Two new rows appear: `create_followup` for
+   the call, then `view_dashboard` for the refresh that follows it.
 
 ## Adding and removing staff
 
