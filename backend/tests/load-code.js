@@ -45,9 +45,30 @@ function parseA1(a1) {
 
 let nextSheetId = 100;
 
+/** The refusal Google Sheets gives for a format on a typed Table column. */
+const TYPED_COLUMN_ERROR = "You can't set the number format of cells in a typed column.";
+
+/** Formats that make Sheets hand a number cell to Apps Script as a Date. */
+function isDateFormat(pattern) {
+  return /d/.test(pattern || "") && /y/.test(pattern || "");
+}
+
+/** A date serial (days since 30 Dec 1899, South African clock) as a Date. */
+function serialToDate(serial) {
+  const wallClockMs = (serial - 25569) * 86400000;
+  return new Date(Math.round(wallClockMs) - 2 * 3600000);
+}
+
 /**
  * A pretend Sheet tab holding a header row plus data rows.
  * sheet.numberFormats records formats set on it, keyed by "row,column".
+ * sheet.typedColumns lists the column numbers (1 = A) that belong to a Table
+ * column with its own type, like the live Followups Table's scheduled_date.
+ *
+ * Writes show up in sheet.rows straight away, but, as in Apps Script, they
+ * are only final once the spreadsheet is flushed (see loadCode). A format on
+ * a typed column is not refused at the call: the refusal comes at the next
+ * flush or read, and then every write since the last flush is undone.
  */
 function fakeSheet(name, rows, parent) {
   const sheetId = nextSheetId++;
@@ -56,21 +77,31 @@ function fakeSheet(name, rows, parent) {
     frozenRows: 0,
     format: {},
     numberFormats: {},
+    typedColumns: [],
     maxRows: 1000,
     getName: () => name,
     getSheetId: () => sheetId,
     getParent: () => parent,
     getMaxRows: () => sheet.maxRows,
     getLastColumn: () => (rows.length ? rows[0].length : 0),
-    getLastRow: () => rows.length,
+    getLastRow: () => {
+      parent.beforeRead();
+      return rows.length;
+    },
     getRange: (row, col, numRows, numCols) => {
       const range = {
-        getValues: () =>
-          rows.slice(row - 1, row - 1 + numRows).map((r) => {
-            const out = r.slice(col - 1, col - 1 + numCols);
+        getValues: () => {
+          parent.beforeRead();
+          return rows.slice(row - 1, row - 1 + numRows).map((r, i) => {
+            const out = r.slice(col - 1, col - 1 + numCols).map((v, j) => {
+              const format = sheet.numberFormats[row + i + "," + (col + j)];
+              const typed = sheet.typedColumns.indexOf(col + j) !== -1;
+              return typeof v === "number" && (typed || isDateFormat(format)) ? serialToDate(v) : v;
+            });
             while (out.length < numCols) out.push("");
             return out;
-          }),
+          });
+        },
         setValues: (values) => {
           values.forEach((valueRow, i) => {
             const target = rows[row - 1 + i] || (rows[row - 1 + i] = []);
@@ -89,7 +120,12 @@ function fakeSheet(name, rows, parent) {
           return range;
         },
         setNumberFormat: (pattern) => {
-          if (sheet.refuseNumberFormat) throw new Error("This range is in a typed Table column.");
+          for (let c = col; c < col + numCols; c++) {
+            if (sheet.typedColumns.indexOf(c) !== -1) {
+              parent.pendingError = new Error(TYPED_COLUMN_ERROR);
+              return range;
+            }
+          }
           for (let r = row; r < row + numRows; r++) {
             for (let c = col; c < col + numCols; c++) sheet.numberFormats[r + "," + c] = pattern;
           }
@@ -102,6 +138,10 @@ function fakeSheet(name, rows, parent) {
       setNumberFormat: (pattern) => {
         a1List.forEach((a1) => {
           const cell = parseA1(a1);
+          if (sheet.typedColumns.indexOf(cell.column) !== -1) {
+            parent.pendingError = new Error(TYPED_COLUMN_ERROR);
+            return;
+          }
           sheet.numberFormats[cell.row + "," + cell.column] = pattern;
         });
       },
@@ -123,22 +163,67 @@ function fakeSheet(name, rows, parent) {
  *                  { GOOGLE_CLIENT_ID: "test-client" }
  *   tokenInfo:     function(token) returning { code, body } for the pretend
  *                  Google token check. Without it, every token is refused.
+ *   tables:        tabs that are Google Sheets Tables, for example
+ *                  { Followups: { tableId: "t1", columnNames: [...],
+ *                  columnTypes: { scheduled_date: "DATE" } } }
+ *
+ * The returned context also has endExecution(), which does what Apps Script
+ * does when a run ends: it flushes the writes still waiting, and throws if
+ * Sheets refuses any of them.
  */
 function loadCode(options) {
   const opts = options || {};
   const tabs = {};
+  const committed = {}; // each tab's rows and formats as of the last flush
+  const snapshot = (name) => {
+    committed[name] = {
+      rows: tabs[name].rows.map((r) => r.slice()),
+      numberFormats: Object.assign({}, tabs[name].numberFormats),
+    };
+  };
   const spreadsheet = {
+    pendingError: null,
     getId: () => "test-spreadsheet",
     getSheetByName: (name) => tabs[name] || null,
     getSpreadsheetTimeZone: () => opts.sheetTimeZone || SA_TIME_ZONE,
     insertSheet: (name) => {
       tabs[name] = fakeSheet(name, [], spreadsheet);
+      snapshot(name);
       return tabs[name];
+    },
+    /** SpreadsheetApp.flush(): keep every write, or undo them all and throw. */
+    flush: () => {
+      const error = spreadsheet.pendingError;
+      if (error) {
+        spreadsheet.pendingError = null;
+        Object.keys(tabs).forEach((name) => {
+          const sheet = tabs[name];
+          sheet.rows.length = 0;
+          committed[name].rows.forEach((r) => sheet.rows.push(r.slice()));
+          sheet.numberFormats = Object.assign({}, committed[name].numberFormats);
+        });
+        throw error;
+      }
+      Object.keys(tabs).forEach(snapshot);
+    },
+    /** Apps Script sends waiting writes before it reads, so a refusal surfaces here. */
+    beforeRead: () => {
+      if (spreadsheet.pendingError) spreadsheet.flush();
     },
   };
   Object.keys(opts.tabs || {}).forEach((name) => {
     tabs[name] = fakeSheet(name, opts.tabs[name], spreadsheet);
   });
+  Object.keys(opts.tables || {}).forEach((name) => {
+    const table = opts.tables[name];
+    const types = table.columnTypes || {};
+    if (tabs[name]) {
+      tabs[name].typedColumns = table.columnNames
+        .map((columnName, i) => (types[columnName] ? i + 1 : 0))
+        .filter((n) => n > 0);
+    }
+  });
+  Object.keys(tabs).forEach(snapshot);
   const sheetsApiCalls = [];
   const logs = [];
   const tokenInfoCalls = [];
@@ -170,7 +255,7 @@ function loadCode(options) {
         throw new Error("Fake only supports the patterns yyyy-MM-dd and Z");
       },
     },
-    SpreadsheetApp: { openById: () => spreadsheet },
+    SpreadsheetApp: { openById: () => spreadsheet, flush: () => spreadsheet.flush() },
     UrlFetchApp: {
       fetch: (url) => {
         const token = decodeURIComponent(url.split("?id_token=")[1] || "");
@@ -199,7 +284,7 @@ function loadCode(options) {
     Logger: { log: (x) => logs.push(x) },
     Sheets: opts.noSheetsService
       ? undefined
-      : fakeSheetsService(tabs, opts.tables || {}, sheetsApiCalls),
+      : fakeSheetsService(tabs, opts.tables || {}, sheetsApiCalls, committed),
   };
   if (opts.noSheetsService) delete context.Sheets;
   vm.createContext(context);
@@ -214,6 +299,7 @@ function loadCode(options) {
   context.tokenInfoCalls = tokenInfoCalls;
   context.tabs = tabs;
   context.sheetsApiCalls = sheetsApiCalls;
+  context.endExecution = () => spreadsheet.flush();
   return context;
 }
 
@@ -223,11 +309,13 @@ function loadCode(options) {
  *   Sheets.Spreadsheets.get       lists the Tables on each tab
  *   Sheets.Spreadsheets.batchUpdate with appendCells, which adds the row to
  *                                 the end of the Table's tab
- * tables is { "Followups": { tableId: "t1", columnNames: [...] } }.
- * Cells come back the way Apps Script would read them: a date serial with a
- * date format becomes a Date at midnight (or the clock time) in South Africa.
+ * tables is { "Followups": { tableId: "t1", columnNames: [...],
+ * columnTypes: { scheduled_date: "DATE" } } }.
+ * Like the real API, appendCells is refused (and adds nothing) when it would
+ * set a number format on a Table that has typed columns. A Sheets API call
+ * is saved at once, so the new row is also kept if a later flush fails.
  */
-function fakeSheetsService(tabs, tables, calls) {
+function fakeSheetsService(tabs, tables, calls, committed) {
   return {
     Spreadsheets: {
       get: (spreadsheetId, params) => {
@@ -242,10 +330,12 @@ function fakeSheetsService(tabs, tables, calls) {
                     {
                       tableId: table.tableId,
                       name: name,
-                      columnProperties: table.columnNames.map((columnName, i) => ({
-                        columnIndex: i,
-                        columnName: columnName,
-                      })),
+                      columnProperties: table.columnNames.map((columnName, i) => {
+                        const column = { columnIndex: i, columnName: columnName };
+                        const type = (table.columnTypes || {})[columnName];
+                        if (type) column.columnType = type;
+                        return column;
+                      }),
                     },
                   ]
                 : undefined,
@@ -259,8 +349,14 @@ function fakeSheetsService(tabs, tables, calls) {
           const append = request.appendCells;
           const tabName = Object.keys(tables).find((n) => tables[n].tableId === append.tableId);
           if (!tabName) throw new Error("No table with id " + append.tableId);
+          const hasTypedColumns = Object.keys(tables[tabName].columnTypes || {}).length > 0;
+          if (hasTypedColumns && /userEnteredFormat/.test(append.fields)) {
+            throw new Error(TYPED_COLUMN_ERROR);
+          }
           append.rows.forEach((row) => {
-            tabs[tabName].rows.push(row.values.map(cellDataToValue));
+            const values = row.values.map(cellDataToValue);
+            tabs[tabName].rows.push(values);
+            committed[tabName].rows.push(values.slice());
           });
         });
         return {};
@@ -269,18 +365,16 @@ function fakeSheetsService(tabs, tables, calls) {
   };
 }
 
-/** Turns a Sheets API CellData object back into what getValues() would give. */
+/**
+ * Turns a Sheets API CellData object into the value stored in the cell. A
+ * date is stored as its serial number; getValues() hands it back as a Date
+ * once the cell has a date format or is in a typed Date column.
+ */
 function cellDataToValue(cell) {
   const v = cell.userEnteredValue;
   if (!v) return "";
   if (v.stringValue !== undefined) return v.stringValue;
   if (v.boolValue !== undefined) return v.boolValue;
-  const format = cell.userEnteredFormat && cell.userEnteredFormat.numberFormat;
-  if (format && (format.type === "DATE" || format.type === "DATE_TIME")) {
-    // Serial days since 30 Dec 1899, as South African wall-clock time.
-    const wallClockMs = (v.numberValue - 25569) * 86400000;
-    return new Date(Math.round(wallClockMs) - 2 * 3600000);
-  }
   return v.numberValue;
 }
 
