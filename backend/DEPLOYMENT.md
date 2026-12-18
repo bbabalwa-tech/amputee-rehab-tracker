@@ -468,6 +468,33 @@ After the fix is merged:
 7. Carry on from step 8 of "Session 8" above (`testAddFollowup`, then the
    redeploy as `v5 interactive dashboard and follow-ups`).
 
+### If testAddFollowup says "No grid with id: 0"
+
+The version merged in pull request 10 asked the Sheets API to add the row
+to the Followups Table without naming the Followups tab. The API then
+assumed tab id 0, which this Sheet does not have, and refused the request.
+Nothing was written: no Followups row and no Audit Log row. The date
+migration is not affected.
+
+After the fix is merged:
+
+1. In the private window, open **Amputee Rehab Tracker Backend**.
+2. Open `backend/Code.gs` on the `main` branch on GitHub, click
+   **Copy raw file**, and in the editor's `Code.gs` press **Ctrl+A**,
+   **Ctrl+V**, **Ctrl+S**.
+3. Choose `testAddFollowup` and click **Run**. The **Execution log** shows
+   `{"ok":true,"followup_id":"...","contact_logged":true}` and no red
+   `Error` line.
+4. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**, tab
+   **Followups**. The last row of the Table (row 32 today) is the new
+   `ad_hoc` follow-up, inside the Table
+   (it has the Table's banding), with today's date in `scheduled_date` and
+   `contact_attempted_date`, and the date and time in `completed_at`.
+5. On the **Audit Log** tab, the last row is `create_followup` with the
+   same patient_id.
+6. Carry on from step 12 of "Session 8" above (redeploy as
+   `v5 interactive dashboard and follow-ups`).
+
 ### Checking the interactive dashboard
 
 1. **Tiles:** on 18 to 21 Dec 2026 they read 12 active, 1 due in the next 7

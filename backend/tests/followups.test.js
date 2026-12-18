@@ -375,6 +375,11 @@ test("followups 12. a typed Date column in the Table: the row and the audit row 
   // Values only: a number format on the typed column would cancel the request.
   const update = code.sheetsApiCalls.find((c) => c.method === "batchUpdate");
   assert.equal(update.body.requests[0].appendCells.fields, "userEnteredValue");
+  assert.equal(
+    update.body.requests[0].appendCells.sheetId,
+    code.tabs.Followups.getSheetId(),
+    "names the Followups tab, not tab 0"
+  );
 
   const row = followupRow(code, 1);
   assert.equal(row.followup_id, answer.followup_id);

@@ -1337,6 +1337,10 @@ function appendRowKeepingTable_(spreadsheet, sheet, record, idColumn) {
       requests: [
         {
           appendCells: {
+            // The API checks sheetId even when tableId is given. Left out, it
+            // means the tab with id 0 (usually the first tab), which is not
+            // Followups, and Sheets answers "No grid with id: 0".
+            sheetId: sheet.getSheetId(),
             tableId: table.tableId,
             rows: [{ values: cells }],
             fields: "userEnteredValue",
