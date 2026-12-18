@@ -578,3 +578,42 @@ test("20. the contact table: overdue rows then recently due rows stay most late 
   );
   assert.equal(afterCall.overdue_count, data.overdue_count);
 });
+
+test("21. a call logged before the due date: Yes closes the follow-up for good, and counts once in the success rate", () => {
+  // The contact table now also lists due soon follow-ups, so the Called
+  // button can be pressed before a follow-up's date. The button sends the
+  // row's patient_id, followup_type and scheduled_date, the same as for a
+  // late row. This checks the due soon list gives the page those fields, and
+  // that an early "yes" closes the follow-up so it never turns late.
+  const patients = [["p1", "Alice", "0820000001", "active", "Dr A"]];
+  const planned = [followup("plan", "p1", 3, "", undefined, "week_2")]; // due in 3 days
+  const earlyYes = planned.concat([followup("call", "p1", 3, "yes", 0, "week_2")]); // called today
+
+  const before = dashboardFor(patients, planned);
+  assert.equal(before.due_soon, 1);
+  assert.deepEqual(before.due_soon_patients[0], {
+    patient_id: "p1",
+    full_name: "Alice",
+    primary_phone: "0820000001",
+    assigned_practitioner: "Dr A",
+    followup_type: "week_2",
+    scheduled_date: daysFromToday(3),
+    days_until: 3,
+  });
+
+  // Straight after the call: off the Due tile, and the call counts in the
+  // success rate like any other call (1 call, 1 reached).
+  const after = dashboardFor(patients, earlyYes);
+  assert.equal(after.due_soon, 0);
+  assert.equal(after.contact_attempts_30d, 1);
+  assert.equal(after.contact_successes_30d, 1);
+  assert.equal(after.contact_success_rate_30d, 100);
+
+  // Ten days on (the follow-up would be 7 days late): never called, it is
+  // recently due; called early with "yes", it shows nowhere.
+  const tenDaysLater = { now: new Date("2026-12-27T10:00:00+02:00") };
+  const neverCalled = dashboardFor(patients, planned, tenDaysLater);
+  assert.equal(neverCalled.recently_due, 1);
+  const calledEarly = dashboardFor(patients, earlyYes, tenDaysLater);
+  assert.equal(calledEarly.due_soon + calledEarly.recently_due + calledEarly.overdue_count, 0);
+});

@@ -51,10 +51,11 @@ Built so far:
   web app, with 15 offline tests.
 - The dashboard page: five tiles (active patients, due in the next 7 days,
   recently due (1 to 7 days late), more than 7 days late, 30-day contact
-  success rate) and a table of patients needing contact, most days late
-  first. The table lists every late follow-up: more than 7 days late (red
+  success rate) and a table of patients needing contact, most urgent first.
+  The table lists every late follow-up, more than 7 days late (red
   **Overdue** or dark red **In trouble** badge) and 1 to 7 days late (amber
-  **Recently due** badge). Follow-ups not due yet stay out of the table.
+  **Recently due** badge), then every follow-up due in the next 7 days (blue
+  **Due soon** badge), so a call can be logged before it is late.
 - Continuous integration (CI): GitHub runs the tests, the linter and the
   formatting check on every push and every pull request.
 - Access control: Google sign-in on the dashboard, and an allow list of staff
@@ -89,8 +90,9 @@ The full V1 plan is in the
 - `index.html`, `style.css` and `app.js` are the dashboard page. GitHub Pages
   serves them from the root of the `main` branch. The web app address, the
   clinic name and the Google sign-in client ID are set at the top of `app.js`.
-- `/backend/` holds the Apps Script code, its offline tests and the
-  step-by-step deployment guide.
+- `/backend/` holds the Apps Script code, the offline tests (including
+  `backend/tests/page.test.js`, which tests the page's own logic in `app.js`)
+  and the step-by-step deployment guide.
 - `/.github/workflows/test.yml` is the CI workflow.
 - `package.json` pins the developer tools (ESLint and Prettier) and lists the
   commands below. `eslint.config.js` holds the ESLint settings.
@@ -109,7 +111,7 @@ You need [Node.js](https://nodejs.org/) 22 or newer. From the repo folder:
 
 ```sh
 npm install           # once: installs ESLint and Prettier (developer tools only)
-npm test              # runs the backend tests (needs no install)
+npm test              # runs the offline tests (needs no install)
 npm run lint          # checks the code for mistakes with ESLint
 npm run format        # formats every file with Prettier
 npm run format:check  # reports unformatted files without changing them

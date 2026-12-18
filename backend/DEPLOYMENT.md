@@ -566,6 +566,37 @@ publishes the page a minute or two after the pull request is merged.
    follow-up: the row fades out and the Recently due tile drops from 1 to 0.
 7. Open the page on your phone: Themba's row shows the amber badge too.
 
+## Due soon rows in the table
+
+This change is in the dashboard page only (`app.js`, `index.html`,
+`style.css`). The web app already sends the due soon list (it fills the
+"Due in next 7 days" tile's panel), so there is nothing to paste into Apps
+Script and nothing to redeploy. GitHub Pages publishes the page a minute or
+two after the pull request is merged.
+
+The table now lists follow-ups due in the next 7 days below the late ones,
+with a blue **Due soon** badge and the same **Called ✓** and **Attempted**
+buttons, so a call can be logged on or before its date. A **Yes** closes the
+follow-up, so it never becomes late. The **Days late** column is now
+**When**, and reads in words: "12 days late", "Due today", "Due in 3 days".
+
+### Checking it
+
+Numbers below are for the Demo Clinic Sheet as it was on 18 Dec 2026, after
+the calls logged that day.
+
+1. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a private
+   window, press **Ctrl+Shift+R**, and sign in.
+2. The tiles are the same as before. The table has 6 rows: the 4 late ones,
+   then DEMO Themba Nkosi (amber **Recently due**, "4 days late" on 18 Dec),
+   then DEMO Grace Adams, Week 6, scheduled 21 Dec 2026, with a blue
+   **Due soon** badge and "Due in 3 days" (on 21 Dec it reads "Due today").
+3. From 22 Dec, Grace's row turns amber **Recently due** ("1 day late") and
+   Themba's turns red **Overdue**. The table still has 6 rows.
+4. Optional, saves a row: press **Called ✓** on Grace's row. The row fades
+   out, the "Due in next 7 days" tile drops from 1 to 0, and the success
+   rate counts one more call that reached the patient.
+
 ## Adding and removing staff
 
 The **Staff** tab in the clinic's Sheet is the list of everyone who may use
@@ -651,7 +682,7 @@ with made-up rows. No Google account or internet is needed. They need Node.js
 npm test
 ```
 
-3. The last lines should say `# pass 62` and `# fail 0`.
+3. The last lines should say `# pass 68` and `# fail 0`.
 
 ## Security
 
