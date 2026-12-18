@@ -6,8 +6,12 @@
  * backend/Code.gs), which checks the token and the Staff tab and answers with
  * the dashboard numbers and lists. The page fills in the five tiles and the
  * "Patients needing contact" table. The table lists every follow-up that is
- * late: more than 7 days late (badge "Overdue" or "In trouble") and 1 to 7
- * days late (badge "Recently due"). Follow-ups that are not due yet stay out.
+ * late, then every follow-up due in the next 7 days:
+ *   more than 7 days late   badge "Overdue" (red) or "In trouble" (dark red)
+ *   1 to 7 days late        badge "Recently due" (amber)
+ *   due today to 7 days on  badge "Due soon" (blue)
+ * The due soon rows are there so a call can be logged on or before its date,
+ * which is what lets a clinic aim for no late calls at all.
  *
  * What the person can do on the page:
  *   - press a tile to see the patients behind that number (the detail panel)
@@ -15,7 +19,8 @@
  *     practitioner
  *   - log a call from a table row: "Called" (they were reached) or
  *     "Attempted" (then Yes, No or Partial). This saves a follow-up row
- *     through the addFollowup action.
+ *     through the addFollowup action. It works the same on a row that is
+ *     not due yet: a "Yes" closes that follow-up, so it never turns late.
  *
  * What is in this file:
  *   Settings              which clinic's web app to read, the clinic name, the sign-in client ID
@@ -98,6 +103,7 @@ const STATUS_BADGES = {
   in_trouble: { label: "In trouble", className: "badge-in-trouble" }, // dark red, more than 21 days late
   overdue: { label: "Overdue", className: "badge-overdue" }, // red, 8 to 21 days late
   recently_due: { label: "Recently due", className: "badge-recently-due" }, // amber, 1 to 7 days late
+  due_soon: { label: "Due soon", className: "badge-due-soon" }, // calm blue, due today to 7 days ahead
 };
 
 // The signed-in person's Google ID token, or null when nobody is signed in.
@@ -325,17 +331,20 @@ function renderDashboard(data) {
 
 /**
  * The rows for the "Patients needing contact" table: every late follow-up,
- * most days late first. Each row gets two fields the table reads:
- *   days_late  how many days ago the follow-up was due
- *   status     "in_trouble", "overdue" or "recently_due" (picks the badge)
+ * most days late first, then every follow-up due in the next 7 days, soonest
+ * first. Each row gets two fields the table reads:
+ *   days_late  how many days ago the follow-up was due. 0 means due today,
+ *              and a negative number means not due yet (-3 is "due in 3 days")
+ *   status     "in_trouble", "overdue", "recently_due" or "due_soon" (picks the badge)
  *
- * The server sends two lists, each already sorted most late first:
- *   overdue_patients        more than 7 days late
- *   recently_due_patients   1 to 7 days late
- * Every overdue row is later than every recently due row, so putting the
- * overdue list first keeps the whole table sorted. A web app deployed before
- * the Recently due tile sends no recently_due_patients; the table then shows
- * the overdue rows only.
+ * The server sends three lists, each already sorted:
+ *   overdue_patients        more than 7 days late, most late first
+ *   recently_due_patients   1 to 7 days late, most late first
+ *   due_soon_patients       due today to 7 days ahead, soonest first
+ * The lists never overlap in days, so joining them in that order keeps the
+ * whole table sorted by days_late, largest first: the most urgent row is
+ * always at the top. A list the web app does not send (an older deployment)
+ * is treated as empty.
  */
 function contactTableRows(data) {
   const overdue = (data.overdue_patients || []).map((row) =>
@@ -344,7 +353,12 @@ function contactTableRows(data) {
   const recentlyDue = (data.recently_due_patients || []).map((row) =>
     Object.assign({}, row, { status: "recently_due" })
   );
-  return overdue.concat(recentlyDue);
+  const dueSoon = (data.due_soon_patients || []).map((row) =>
+    // Written as 0 - days_until, not -days_until, so a follow-up due today
+    // gets 0 and not JavaScript's "negative zero".
+    Object.assign({}, row, { days_late: 0 - row.days_until, status: "due_soon" })
+  );
+  return overdue.concat(recentlyDue, dueSoon);
 }
 
 /** Rebuilds the table body from contactTableRows(), in the order given. */
@@ -380,7 +394,7 @@ function renderContactTable(rows) {
     tr.appendChild(makeCell("Phone", makePhoneLink(row.primary_phone)));
     tr.appendChild(makeCell("Follow-up type", formatFollowupType(row.followup_type)));
     tr.appendChild(makeCell("Scheduled date", formatDate(row.scheduled_date)));
-    tr.appendChild(makeCell("Days late", String(row.days_late), "numeric"));
+    tr.appendChild(makeCell("When", describeWhen(row.days_late)));
     tr.appendChild(makeCell("Status", makeStatusBadge(row.status)));
     tr.appendChild(makeCell("Assigned practitioner", row.assigned_practitioner || "Not assigned"));
     tr.appendChild(makeCell("Log a call", makeQuickActions(row, tr), "actions"));
@@ -518,15 +532,14 @@ function renderPanel(name) {
       title: "Due in the next 7 days",
       rows: data.due_soon_patients,
       total: data.due_soon,
-      when: (row) =>
-        row.days_until === 0 ? "Due today" : "Due in " + plural(row.days_until, "day"),
+      when: (row) => describeWhen(0 - row.days_until),
       empty: "Nobody is due in the next 7 days.",
     },
     "recently-due": {
       title: "Recently due (1 to 7 days late)",
       rows: data.recently_due_patients,
       total: data.recently_due,
-      when: (row) => plural(row.days_late, "day") + " late",
+      when: (row) => describeWhen(row.days_late),
       empty: "Nobody is 1 to 7 days late.",
     },
     overdue: {
@@ -534,9 +547,7 @@ function renderPanel(name) {
       rows: data.overdue_patients,
       total: data.overdue_count,
       when: (row) =>
-        plural(row.days_overdue, "day") +
-        " late" +
-        (row.tier === "in_trouble" ? ", in trouble" : ""),
+        describeWhen(row.days_overdue) + (row.tier === "in_trouble" ? ", in trouble" : ""),
       empty: "No overdue patients. Well done.",
     },
   };
@@ -862,6 +873,18 @@ function formatTimestamp(date) {
     minute: "2-digit",
     hourCycle: "h23",
   }).format(date);
+}
+
+/**
+ * When a follow-up is due, in words, for the table's "When" column and the
+ * detail panel. daysLate is how many days ago it was due, so a negative
+ * number means it is not due yet:
+ *   12 -> "12 days late", 1 -> "1 day late", 0 -> "Due today", -3 -> "Due in 3 days"
+ */
+function describeWhen(daysLate) {
+  if (daysLate > 0) return plural(daysLate, "day") + " late";
+  if (daysLate === 0) return "Due today";
+  return "Due in " + plural(0 - daysLate, "day");
 }
 
 /** "1 day", "3 days". */
