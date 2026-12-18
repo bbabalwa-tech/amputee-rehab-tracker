@@ -188,12 +188,12 @@ const PATIENT_STATUS_BADGES = {
 // reached the patient, Critical or Overdue when it is late, else Planned.
 const CONTACT_BADGES = {
   yes: { label: "Reached", className: "badge-reached" },
-  partial: { label: "Partly reached", className: "badge-recently-due" },
-  no: { label: "No answer", className: "badge-overdue" },
+  partial: { label: "Partly reached", className: "badge-partly" },
+  no: { label: "No answer", className: "badge-no-answer" },
   done: { label: "Done", className: "badge-reached" },
   critical: { label: "Critical", className: "badge-critical" },
   overdue: { label: "Overdue", className: "badge-overdue" },
-  planned: { label: "Planned", className: "badge-due-soon" },
+  planned: { label: "Planned", className: "badge-planned" },
 };
 
 // The Add follow-up form warns about a planned follow-up of the same type
@@ -434,7 +434,7 @@ function choiceLabel(field, value) {
   return match ? match[1] : value;
 }
 
-/** The coloured badge beside the name, for example "Active" in green. */
+/** The coloured badge beside the name, for example "Active" in Eucalyptus. */
 function makePatientStatusBadge(status) {
   const badge = document.createElement("span");
   const style = PATIENT_STATUS_BADGES[status] || {
@@ -959,7 +959,7 @@ function needsUpcomingFollowup() {
 }
 
 /**
- * Shows the amber "No upcoming follow-ups scheduled" banner while
+ * Shows the Sunshine "No upcoming follow-ups scheduled" banner while
  * needsUpcomingFollowup() is true. It has no close button on purpose: it
  * shows on every visit until a follow-up is added or the status changes.
  */

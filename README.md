@@ -52,10 +52,11 @@ Built so far:
 - The dashboard page: five tiles (active patients, due in the next 7 days,
   recently due (1 to 7 days late), more than 7 days late, 30-day contact
   success rate) and a table of patients needing contact, most urgent first.
-  The table lists every late follow-up, more than 7 days late (red
-  **Overdue** or dark red **Critical** badge) and 1 to 7 days late (amber
-  **Recently due** badge), then every follow-up due in the next 7 days (blue
-  **Due soon** badge), so a call can be logged before it is late.
+  The table lists every late follow-up, more than 7 days late (Warm Coral
+  **Overdue** or Critical Red **Critical** badge) and 1 to 7 days late
+  (Sunshine **Recently due** badge), then every follow-up due in the next 7
+  days (Deep Atlantic outlined **Due soon** badge), so a call can be logged
+  before it is late.
 - Continuous integration (CI): GitHub runs the tests, the linter and the
   formatting check on every push and every pull request.
 - Access control: Google sign-in on the dashboard, and an allow list of staff
@@ -107,7 +108,8 @@ The full V1 plan is in the
 - `index.html` and `app.js` are the dashboard page, and `patient.html` and
   `patient.js` are the patient record page. Both pages use `style.css` and
   `shared.js` (sign-in, talking to the backend, messages and date
-  formatting). GitHub Pages serves them from the root of the `main` branch.
+  formatting). The brand colours, fonts, shadows and motion are set once as
+  variables at the top of `style.css`. GitHub Pages serves them from the root of the `main` branch.
   The web app address, the clinic name and the Google sign-in client ID are
   set at the top of `shared.js`.
 - `/backend/` holds the Apps Script code, the offline tests (including
