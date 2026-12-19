@@ -9,18 +9,79 @@
  * are explained where they are used.
  *
  * Fonts: Archivo for headings and big numbers, Public Sans for everything
- * else. Both are loaded by a <link> in the <head> of each page, not by an
- * @import here, so the browser starts fetching them straight away instead of
- * waiting for this file first.
+ * else. The font files live in /fonts/ in this repo and are served from the
+ * same site as the pages, so opening a page sends nothing to a font company
+ * (POPIA: no visitor's IP address goes to a third party for fonts). See the
+ * @font-face rules below and "Third-party fonts" in the README.
  *
  * Contrast: every text colour has been checked against its background for
  * the WCAG AA level (4.5 to 1 for normal text, 3 to 1 for large text). Three
  * brand pairs fell short, so a deeper text colour is used there instead of
  * changing the brand colour: see --text-on-coral and --text-muted-on-main.
+ * The focus outline is Deep Atlantic: 7.88 to 1 on the page background,
+ * 9.22 to 1 on white cards (WCAG asks 3 to 1 for a focus outline).
  *
  * Layout is "mobile first": the base rules are for a phone, and the
  * @media (min-width: ...) blocks add the wider layouts.
  */
+
+/* ------------------------------------------------------------------ */
+/* Fonts                                                               */
+/* Each file is a "variable" font: one file holds every weight from    */
+/* 100 to 900, so Archivo 500, 600, 700 and Public Sans 400, 500, 600, */
+/* 700 all come from the same file. Each family is split in two by     */
+/* character set, like Google Fonts does: "latin" covers English and   */
+/* Afrikaans letters such as ê and ë, "latin-ext" covers rarer         */
+/* accented letters. unicode-range tells the browser which file holds  */
+/* which letters, so it only downloads latin-ext if a page needs it.   */
+/* font-display: swap shows text in a fallback font straight away and  */
+/* swaps to the brand font once it has loaded.                         */
+/* ------------------------------------------------------------------ */
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/archivo-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/archivo-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Public Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/public-sans-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Public Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/public-sans-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 
 :root {
   /* Brand palette */
@@ -132,12 +193,21 @@ h4 {
   font-weight: 600;
 }
 
-/* One focus look for everything a keyboard can reach: a thick Sunshine
-   outline with a small gap. :focus-visible shows it for keyboard use and
-   text boxes, but not after a mouse click on a button. */
+/* One focus look for everything a keyboard can reach: a thick Deep
+   Atlantic outline with a small gap. :focus-visible shows it for keyboard
+   use and text boxes, but not after a mouse click on a button.
+   Contrast: 7.88 to 1 on Warm Porcelain, 8.45 on the muted surface, 9.22
+   on white. */
 :focus-visible {
-  outline: 3px solid var(--brand-yellow);
+  outline: 3px solid var(--brand-primary);
   outline-offset: 4px;
+}
+
+/* The one exception: inside the Deep Atlantic header a Deep Atlantic
+   outline would be invisible (1 to 1), so the Sign out button gets a white
+   outline there instead (9.22 to 1). */
+.site-header :focus-visible {
+  outline-color: var(--text-inverse);
 }
 
 .container {
