@@ -1128,7 +1128,7 @@ test("patient page 36. a planned follow-up: Reached adds today's date; Not conta
   assert.deepEqual(t2.sent[0].changes, { contact_successful: "", contact_attempted_date: "" });
 });
 
-test("patient page 37. Reached changed to No answer clears saved observations; untouched rows keep theirs", () => {
+test("patient page 37. Reached changed to No answer clears saved observations; untouched values stay", () => {
   const t = patientPage();
   click(editButtonFor(t, "15 Sep 2026", "Week 2"));
   let e = editorParts(t);
@@ -1147,12 +1147,14 @@ test("patient page 37. Reached changed to No answer clears saved observations; u
   // notes leaves the hidden observation alone.
   const old = followup("w6", "2026-12-04", "week_6", { date: "2026-12-05", result: "no" });
   old.socket_fit_ok = "yes";
+  old.contact_method = "fax"; // typed into the Sheet by hand: not on the list
   const t2 = patientPage({ patient: { followups: [old] } });
   click(editButtonFor(t2, "4 Dec 2026", "Week 6"));
   e = editorParts(t2);
+  assert.equal(e.method.value, "", "a value not on the list shows as blank");
   e.notes.value = "Phone off.";
   click(e.save);
-  assert.deepEqual(t2.sent[0].changes, { notes_free_text: "Phone off." });
+  assert.deepEqual(t2.sent[0].changes, { notes_free_text: "Phone off." }, "nothing else cleared");
 });
 
 test("patient page 38. Cancel, Escape and no change send nothing; a refused save keeps the panel", async () => {

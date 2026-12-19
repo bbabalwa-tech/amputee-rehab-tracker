@@ -291,6 +291,7 @@ let formClinical = null;
 // The follow-up being edited in the history, or null. Only one at a time.
 // Its fields:
 //   followup  the follow-up as it was when the panel opened
+//   initial   what each box showed when the panel opened, by column name
 //   element   the panel, inside the follow-up's history item
 //   button    the follow-up's Edit button, hidden meanwhile
 //   result, method, notes   the panel's contact result, method and notes boxes
@@ -1261,6 +1262,13 @@ function openFollowupEditor(followup, button) {
   notes.value = followup.notes_free_text || "";
   clinical.set(followup);
   clinical.element.hidden = !CLINICAL_RESULTS.includes(result.value);
+  // What the panel showed when it opened. Save compares with this, so a
+  // value it could not show is never cleared by a save that did not touch it.
+  const initial = { contact_successful: result.value, contact_method: method.value };
+  initial.notes_free_text = notes.value.trim();
+  clinical.selects.forEach((select, field) => {
+    initial[field] = select.value;
+  });
 
   // The same rules as the Add a follow-up form: choosing a result fills in
   // Phone when no method is chosen, and shows or hides the observations.
@@ -1275,6 +1283,7 @@ function openFollowupEditor(followup, button) {
   button.parentNode.appendChild(element); // the Edit button is the item's last part
   followupEditor = {
     followup,
+    initial,
     element,
     button,
     result,
@@ -1319,7 +1328,7 @@ function followupChanges(state) {
   const before = state.followup;
   const changes = {};
   const put = (field, value) => {
-    if (value !== String(before[field] || "").trim()) changes[field] = value;
+    if (value !== state.initial[field]) changes[field] = value;
   };
   const result = state.result.value;
   put("contact_successful", result);
@@ -1329,7 +1338,10 @@ function followupChanges(state) {
   if (!state.clinical.element.hidden) {
     CLINICAL_FIELDS.forEach(({ field }) => put(field, state.clinical.selects.get(field).value));
   } else if (resultChanged) {
-    CLINICAL_FIELDS.forEach(({ field }) => put(field, ""));
+    // Clear whatever is saved, shown in the panel or not.
+    CLINICAL_FIELDS.forEach(({ field }) => {
+      if (before[field]) changes[field] = "";
+    });
   }
   if (result && !before.contact_attempted_date) {
     changes.contact_attempted_date = todayInSouthAfrica();
