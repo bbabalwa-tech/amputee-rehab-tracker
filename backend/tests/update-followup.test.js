@@ -182,7 +182,7 @@ test("update followup 1. happy path: a note change writes one cell and a log row
 test("update followup 2. locked and unknown fields are refused and nothing is written", () => {
   const code = setup();
   const before = JSON.stringify(code.tabs.Followups.rows);
-  for (const field of ["followup_id", "patient_id", "completed_at", "completed_by"]) {
+  for (const field of ["followup_id", "patient_id"]) {
     const answer = post(code, {
       action: "updateFollowup",
       followup_id: "f-planned",
@@ -191,13 +191,23 @@ test("update followup 2. locked and unknown fields are refused and nothing is wr
     assert.equal(answer.ok, false, field);
     assert.match(answer.error, new RegExp("cannot be changed: " + field));
   }
+  // Sent on their own, the author fields are dropped, which leaves nothing.
+  for (const field of ["completed_at", "completed_by"]) {
+    const answer = post(code, {
+      action: "updateFollowup",
+      followup_id: "f-planned",
+      changes: { [field]: "x" },
+    });
+    assert.equal(answer.ok, false, field);
+    assert.match(answer.error, /changes is empty/);
+  }
   const unknown = post(code, {
     action: "updateFollowup",
     followup_id: "f-planned",
     changes: { favourite_colour: "blue" },
   });
   assert.equal(unknown.ok, false);
-  assert.match(unknown.error, /Not a column on the Followups tab: favourite_colour/);
+  assert.match(unknown.error, /Not a follow-up field that can be changed: favourite_colour/);
   const notText = post(code, {
     action: "updateFollowup",
     followup_id: "f-planned",
@@ -413,4 +423,154 @@ test("log against 4. a busy lock saves nothing, and the lock is let go after a s
     contact: { contact_successful: "yes" },
   });
   assert.equal(code.lock.held, false);
+});
+
+// ---------------------------------------------------------------------------
+// Who had the contact stays with the follow-up (her rule, 19 Dec 2026)
+// ---------------------------------------------------------------------------
+// completed_by and completed_at say who had the contact and observed the
+// signs. An edit by someone else must never change them; the Audit Log
+// records the editor instead.
+
+const NURSE_A = "nurse-a@clinic.org";
+const NURSE_B = "nurse-b@clinic.org";
+
+/** The setup above, with both nurses on the Staff tab. */
+function twoNurses() {
+  const code = setup();
+  code.tabs.Staff.rows.push(
+    [NURSE_A, "Nurse A", "staff", "yes", "", ""],
+    [NURSE_B, "Nurse B", "staff", "yes", "", ""]
+  );
+  return code;
+}
+
+/** Nurse A logs a Reached call; returns the new row's number and its author cells. */
+function loggedByNurseA(code) {
+  const added = post(
+    code,
+    {
+      action: "addFollowup",
+      followup: {
+        patient_id: "p1",
+        scheduled_date: "2026-12-17",
+        followup_type: "ad_hoc",
+        contact_successful: "yes",
+        contact_attempted_date: "2026-12-17",
+        contact_method: "phone",
+      },
+    },
+    NURSE_A
+  );
+  assert.equal(added.ok, true, added.error);
+  const rowNumber = code.tabs.Followups.rows.length;
+  assert.equal(cells(code, rowNumber).completed_by, NURSE_A);
+  // Pretend the call was logged two days ago, so a re-stamp to "now" would show.
+  const loggedAt = new Date("2026-12-16T08:00:00Z");
+  code.tabs.Followups.rows[rowNumber - 1][col("completed_at")] = loggedAt;
+  return { id: added.followup_id, rowNumber, completedAt: String(loggedAt) };
+}
+
+test("authorship 1. an edit by nurse B keeps nurse A as completed_by and keeps completed_at", () => {
+  const code = twoNurses();
+  const a = loggedByNurseA(code);
+  const answer = post(
+    code,
+    {
+      action: "updateFollowup",
+      followup_id: a.id,
+      changes: { socket_fit_ok: "no", action_needed: "book_fitting_adjustment" },
+    },
+    NURSE_B
+  );
+  assert.equal(answer.ok, true, answer.error);
+  assert.deepEqual(answer.changed_fields, ["socket_fit_ok", "action_needed"]);
+  const row = cells(code, a.rowNumber);
+  assert.equal(row.socket_fit_ok, "no");
+  assert.equal(row.completed_by, NURSE_A);
+  assert.equal(String(row.completed_at), a.completedAt);
+  assert.equal(answer.followup.completed_by, NURSE_A);
+});
+
+test("authorship 2. completed_by sent by nurse B is ignored; the rest of the edit saves", () => {
+  const code = twoNurses();
+  const a = loggedByNurseA(code);
+  const answer = post(
+    code,
+    {
+      action: "updateFollowup",
+      followup_id: a.id,
+      changes: { completed_by: NURSE_B, notes_free_text: "Added from the handover note." },
+    },
+    NURSE_B
+  );
+  assert.equal(answer.ok, true, answer.error);
+  assert.deepEqual(answer.changed_fields, ["notes_free_text"]);
+  const row = cells(code, a.rowNumber);
+  assert.equal(row.completed_by, NURSE_A);
+  assert.equal(row.notes_free_text, "Added from the handover note.");
+});
+
+test("authorship 3. completed_at sent by nurse B is ignored too", () => {
+  const code = twoNurses();
+  const a = loggedByNurseA(code);
+  const answer = post(
+    code,
+    {
+      action: "updateFollowup",
+      followup_id: a.id,
+      changes: { completed_at: "2027-01-01T00:00:00.000Z", pain_reported: "yes" },
+    },
+    NURSE_B
+  );
+  assert.equal(answer.ok, true, answer.error);
+  assert.deepEqual(answer.changed_fields, ["pain_reported"]);
+  const row = cells(code, a.rowNumber);
+  assert.equal(String(row.completed_at), a.completedAt);
+  assert.equal(row.completed_by, NURSE_A);
+});
+
+test("authorship 4. the edit's Audit Log row names nurse B and the changed fields, no values", () => {
+  const code = twoNurses();
+  const a = loggedByNurseA(code);
+  post(
+    code,
+    {
+      action: "updateFollowup",
+      followup_id: a.id,
+      changes: { skin_damage_reported: "yes", action_needed: "escalate_clinical" },
+    },
+    NURSE_B
+  );
+  const log = auditRows(code);
+  assert.equal(log.length, 2);
+  assert.equal(log[0].action, "create_followup");
+  assert.equal(log[0].user_email, NURSE_A);
+  assert.equal(log[1].action, "update_followup");
+  assert.equal(log[1].user_email, NURSE_B);
+  assert.equal(log[1].patient_id, "p1");
+  assert.match(log[1].details, /changed skin_damage_reported, action_needed/);
+  assert.doesNotMatch(log[1].details, /escalate_clinical|\byes\b/);
+});
+
+test("authorship 5. logging a call on a planned row fills the author once; a later edit keeps it", () => {
+  const code = twoNurses();
+  const logged = post(
+    code,
+    {
+      action: "updateFollowup",
+      followup_id: "f-planned",
+      changes: { contact_successful: "yes", contact_attempted_date: "2026-12-18" },
+    },
+    NURSE_A
+  );
+  assert.equal(logged.ok, true, logged.error);
+  assert.equal(cells(code, 2).completed_by, NURSE_A);
+  const edited = post(
+    code,
+    { action: "updateFollowup", followup_id: "f-planned", changes: { contact_method: "sms" } },
+    NURSE_B
+  );
+  assert.equal(edited.ok, true, edited.error);
+  assert.equal(cells(code, 2).completed_by, NURSE_A);
 });

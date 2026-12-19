@@ -1891,6 +1891,17 @@ h2 {
   animation: panel-in var(--transition-med);
 }
 
+/* "Logged by ... on ...": whose record this is. Read only, so it is plain
+   text, set apart from the boxes below it by a line. */
+.followup-editor-author {
+  margin: 0 0 1rem;
+  padding-bottom: 0.75rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--brand-primary);
+  border-bottom: 1px solid var(--border-soft);
+}
+
 .followup-editor .form-grid {
   margin-bottom: 0.5rem;
 }

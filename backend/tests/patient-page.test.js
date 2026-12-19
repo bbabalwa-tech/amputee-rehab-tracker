@@ -1189,3 +1189,42 @@ test("patient page 38. Cancel, Escape and no change send nothing; a refused save
   assert.equal(e.save.disabled, false);
   assert.equal(t.document.activeElement, e.save);
 });
+
+test("patient page 39. the edit panel says who logged the contact, read only, and never sends it", async () => {
+  const logged = Object.assign(
+    followup("w2", "2026-12-15", "week_2", { date: "2026-12-17", result: "yes" }),
+    // 22:30 UTC on 16 Dec is 00:30 on 17 Dec in South Africa.
+    { completed_by: "nurse-a@clinic.org", completed_at: "2026-12-16T22:30:00.000Z" }
+  );
+  const t = patientPage({
+    patient: { followups: [followup("m3", "2027-01-05", "month_3"), logged] },
+  });
+
+  click(editButtonFor(t, "15 Dec 2026", "Week 2"));
+  let e = editorParts(t);
+  const author = e.panel.querySelector(".followup-editor-author");
+  assert.equal(author.tagName, "P", "plain text, not a box to type in");
+  assert.equal(author.textContent, "Logged by nurse-a@clinic.org on 17 Dec 2026.");
+  choose(e.clinical.socket_fit_ok, "no");
+  click(e.save);
+  assert.deepEqual(t.sent[0].changes, { socket_fit_ok: "no" }, "no completed_by or completed_at");
+  await t.serverSays.ok({ changed_fields: ["socket_fit_ok"] });
+  // The page's own copy keeps the author too.
+  click(editButtonFor(t, "15 Dec 2026", "Week 2"));
+  assert.equal(
+    editorParts(t).panel.querySelector(".followup-editor-author").textContent,
+    "Logged by nurse-a@clinic.org on 17 Dec 2026."
+  );
+
+  click(editButtonFor(t, "5 Jan 2027", "Month 3"));
+  e = editorParts(t);
+  assert.equal(
+    e.panel.querySelector(".followup-editor-author").textContent,
+    "Not logged yet. Saving how the contact went logs it under your name."
+  );
+  // A logged row with no completed_by (older data) still says when.
+  assert.equal(
+    vm.runInContext("describeLoggedBy", t.page)(fakePatient().followups[1]),
+    "Logged on 15 Sep 2026. Who logged it was not recorded."
+  );
+});

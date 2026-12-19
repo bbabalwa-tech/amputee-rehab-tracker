@@ -261,6 +261,10 @@ const NEW_ITEM_HIGHLIGHT_MS = 2500;
 // list), or null when nothing is loaded.
 let patient = null;
 
+// The signed-in staff member's email, as getPatient reported it. A call
+// saved from this page is shown as logged by them until the record reloads.
+let signedInEmail = "";
+
 // The id from the page address, or "" when there is none.
 const patientId = readPatientId();
 
@@ -340,6 +344,7 @@ async function loadPatient() {
   showLoading("Loading the patient's record...");
   try {
     const data = await postToServer({ action: "getPatient", patient_id: patientId });
+    signedInEmail = data.signed_in_as || "";
     renderPatient(data.patient);
     showAccount(data.signed_in_as);
     showState("ready");
@@ -1190,6 +1195,39 @@ function makeFollowupEditButton(followup) {
   return button;
 }
 
+/**
+ * The line at the top of the edit panel saying whose record this is: who
+ * had the contact and when. It cannot be edited, here or on the server
+ * (see FOLLOWUP_AUTHOR_FIELDS in backend/Code.gs), so a nurse adding notes
+ * later sees that she is adding to someone else's record.
+ */
+function describeLoggedBy(followup) {
+  if (!followup.contact_successful) {
+    return "Not logged yet. Saving how the contact went logs it under your name.";
+  }
+  const when = loggedDay(followup);
+  const on = when ? " on " + formatDate(when) : "";
+  if (followup.completed_by) return "Logged by " + followup.completed_by + on + ".";
+  return "Logged" + on + ". Who logged it was not recorded.";
+}
+
+/**
+ * The day a contact was logged, as YYYY-MM-DD in South Africa: from
+ * completed_at (a moment in time), else from contact_attempted_date.
+ */
+function loggedDay(followup) {
+  const moment = followup.completed_at ? new Date(followup.completed_at) : null;
+  if (moment && !isNaN(moment.getTime())) {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Johannesburg",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(moment);
+  }
+  return followup.contact_attempted_date || "";
+}
+
 /** One labelled box in the edit panel. */
 function makeEditorField(id, labelText, control, wide) {
   const wrapper = document.createElement("div");
@@ -1252,7 +1290,10 @@ function openFollowupEditor(followup, button) {
   const buttons = document.createElement("div");
   buttons.className = "editor-buttons";
   buttons.append(save, cancel);
-  element.append(grid, error, buttons);
+  const author = document.createElement("p");
+  author.className = "followup-editor-author";
+  author.textContent = describeLoggedBy(followup);
+  element.append(author, grid, error, buttons);
 
   // Fill in what is saved. A value not on a list (typed into the Sheet by
   // hand) shows as blank rather than being changed on Save.
@@ -1513,7 +1554,10 @@ async function saveNewFollowup(addAsNew) {
 
   // Show the new follow-up straight away, without loading the record again.
   const saved = Object.assign({}, followup, { followup_id: answer.followup_id });
-  if (answer.contact_logged) saved.completed_at = new Date().toISOString();
+  if (answer.contact_logged) {
+    saved.completed_at = new Date().toISOString();
+    saved.completed_by = signedInEmail;
+  }
   finishFormSave(
     saved,
     answer.contact_logged ? "Saved: the contact was logged." : "Saved: the follow-up is planned."
@@ -1567,6 +1611,7 @@ async function logAgainstExisting() {
         followup_type: target.followup_type,
         scheduled_date: target.scheduled_date,
         completed_at: new Date().toISOString(),
+        completed_by: signedInEmail,
       },
       contact,
       { followup_id: answer.followup_id }

@@ -76,17 +76,18 @@ field. It also sends `addFollowup` from its **Add a follow-up** form.
 - **`updateFollowup`** works like `updatePatient`, for one row of the
   **Followups** tab. `changes` is an object of column names and new
   values, for example `{"scheduled_date": "2027-01-05"}`. It refuses the
-  whole request, and writes nothing, if any value is wrong: an unknown
-  column, a column the server fills (`followup_id`, `created_at`,
-  `created_by`, `completed_at`, `completed_by`) or `patient_id` (a
-  follow-up can't be moved to another patient), a date that is not
+  whole request, and writes nothing, if any value is wrong: a field that is
+  not one of the editable follow-up fields, `followup_id` or `patient_id`
+  (a follow-up can't be moved to another patient), a date that is not
   `YYYY-MM-DD`, a dropdown value that is not one of the Sheet's choices,
   an emptied `scheduled_date` or `followup_type`, or a call result with no
   `contact_attempted_date`. Only the cells that really change are written.
-  When the call details change, `completed_at` and `completed_by` are
-  filled in (or emptied if the result is cleared). Each save adds an
-  `update_followup` row to the **Audit Log** tab naming the fields that
-  changed, never their values.
+  `completed_by` and `completed_at` say who had the contact (since v10):
+  they are filled only when a call is first logged on a row, a later edit
+  never changes them, and if a request sends them they are dropped
+  silently. They are emptied only when the call result is cleared. Each
+  save adds an `update_followup` row to the **Audit Log** tab with the
+  editor's email and the fields that changed, never their values.
 - **`logAgainstFollowup`** is what the patient page's **Log against
   existing** button sends. `contact` holds only call details:
   `contact_successful` (required), `contact_attempted_date` (today if
@@ -998,6 +999,64 @@ redeployed. Nothing is written wrongly either way.
    active patients listed". There is no name or phone number in them.
 7. Log a call from the dashboard table. Two new rows appear: `create_followup` for
    the call, then `view_dashboard` for the refresh that follows it.
+
+## Session 12.5: clinical observations and who had the contact (v10)
+
+This change:
+
+- adds the five clinical observations (socket fit, device in use, pain,
+  skin damage, action needed) to the patient page's **Add a follow-up**
+  form, and an **Edit** panel on every follow-up in the history. These are
+  page changes and need no deploy.
+- changes `updateFollowup` (and `logAgainstFollowup`, which uses it) so an
+  edit never changes `completed_by` or `completed_at`. Those two columns
+  say who had the contact and observed the signs. They are filled once,
+  when a call is first logged on a row, and from then on belong to that
+  record. If a request sends them, they are dropped without an error. Who
+  made each edit, and when, is the `update_followup` row in the **Audit
+  Log**. Only the editable follow-up fields are accepted.
+
+`appsscript.json` did not change, so Google asks for no new permission.
+
+### Deploy order: backend first, then merge
+
+If you merge first, the page works, but an edit made before the deploy
+still changes `completed_by` to the editor.
+
+1. Open a private window (**Ctrl+Shift+N**) and sign in to
+   https://script.google.com as blossworkflows@gmail.com only. Open the
+   Apps Script project **Amputee Rehab Tracker Backend**.
+2. In another tab of the same window, open the pull request on GitHub and
+   click **Files changed**. In the file list on the left, click
+   `backend/Code.gs`. Not any file under `backend/tests/`: those are test
+   files and must never go into Apps Script. Click the three dots (**...**)
+   on the `backend/Code.gs` header, choose **View file**, then click the
+   copy icon next to **Raw**. In the editor's `Code.gs`, press **Ctrl+A**,
+   **Ctrl+V**, then **Ctrl+S**.
+3. Run `testGetDashboardData` from the function menu. The log shows
+   `"ok": true`. This only reads, so it proves the pasted code runs.
+4. Click **Deploy**, then **Manage deployments**, select the deployment,
+   click the pencil (**Edit**), choose **New version**, type
+   `v10 keep who had the contact on follow-up edits`, and click
+   **Deploy**. The URL stays the same.
+5. Back on GitHub, when the **tests** and **lint** checks are green, click
+   **Merge pull request**.
+6. Wait two minutes, then check the page as below.
+
+### Checking it
+
+1. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a
+   private window, press **Ctrl+Shift+R**, and sign in. Open a DEMO
+   patient's record.
+2. In **Add a follow-up**, choose **Reached**. **Clinical observations
+   (optional)** slides in. Switch to **No answer**: it hides and your
+   picks are cleared.
+3. Press **Edit** under a follow-up that has a call logged. The panel
+   starts with "Logged by ... on ...", which you can't edit.
+4. Add an observation and press **Save**. In the Sheet's **Followups**
+   tab, that row's `completed_by` and `completed_at` have not changed.
+5. In the **Audit Log** tab, the newest row is `update_followup` with your
+   email and the fields you changed, and no answers.
 
 ## Adding and removing staff
 
