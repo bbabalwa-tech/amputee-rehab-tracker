@@ -12,7 +12,12 @@
  *   patient details    every other column of the Patients tab, in groups
  *   banner             "No upcoming follow-ups scheduled", when an active patient has none
  *   follow-up history  every follow-up for this patient, newest first
- *   add a follow-up    a small form that saves through the addFollowup action
+ *   add a follow-up    a small form that saves through the addFollowup action,
+ *                      with the clinical observations once someone was reached
+ *
+ * Each follow-up in the history has its own Edit button too. It opens a small
+ * panel to change how the contact went, the method, the five clinical
+ * observations and the notes, and saves through the updateFollowup action.
  *
  * Every detail except the record's own dates has an Edit button. It turns the
  * value into a box to type in (or a dropdown, or a date field), with Save and
@@ -25,6 +30,9 @@
  *   editing a field           openEditor() shows the box, saveEdit() saves it
  *   date fields               makeDateField(): a dd/mm/yyyy text box with a "Pick date" button
  *   follow-up history         renderTimeline() builds the newest-first list, with late badges
+ *   clinical observations     makeClinicalSection(): the five dropdowns (socket fit, device,
+ *                             pain, skin, action needed), shown once someone was reached
+ *   editing a follow-up       openFollowupEditor() shows the panel, saveFollowupEdit() saves it
  *   upcoming banner           updateUpcomingBanner() shows or hides the warning
  *   adding a follow-up        the form at the bottom, saveNewFollowup() saves it,
  *                             after checking for a planned follow-up it would repeat
@@ -109,12 +117,58 @@ const CHOICES = {
   ],
   action_needed: [
     ["none", "None"],
-    ["book_fitting_adjustment", "Book a fitting adjustment"],
-    ["book_repair", "Book a repair"],
+    ["book_fitting_adjustment", "Book fitting adjustment"],
+    ["book_repair", "Book repair"],
     ["home_visit", "Home visit"],
-    ["escalate_clinical", "Escalate to clinician"],
+    ["escalate_clinical", "Escalate clinical"],
   ],
 };
+
+// The clinical observations (spec section 2, Tab 2): what a follow-up is
+// for, because poor socket fit and damaged parts are what make patients stop
+// using their prosthesis (spec section 1). In the order they are asked:
+//   field    the Followups tab column
+//   label    the dropdown's label (also used in the history)
+//   choices  which CHOICES list holds its values
+//   blank    the first, empty option: nothing observed, so nothing is saved
+const CLINICAL_FIELDS = [
+  {
+    field: "socket_fit_ok",
+    label: "Socket fit OK",
+    choices: "yes_no_unknown",
+    blank: "Not observed",
+  },
+  {
+    field: "device_in_use",
+    label: "Device in use",
+    choices: "yes_no_unknown",
+    blank: "Not observed",
+  },
+  {
+    field: "pain_reported",
+    label: "Pain reported",
+    choices: "yes_no_unknown",
+    blank: "Not observed",
+  },
+  {
+    field: "skin_damage_reported",
+    label: "Skin damage",
+    choices: "yes_no_unknown",
+    blank: "Not observed",
+  },
+  {
+    field: "action_needed",
+    label: "Action needed",
+    choices: "action_needed",
+    blank: "No action chosen",
+  },
+];
+
+// The contact results where someone was spoken to, so there is something to
+// observe: Reached ("yes") and Partly reached ("partial"). For any other
+// result (no answer, or not contacted yet) the clinical observations hide,
+// and any answers chosen are cleared.
+const CLINICAL_RESULTS = ["yes", "partial"];
 
 // Every Patients tab column the page shows. type decides how the value is
 // shown and which kind of box Edit opens:
@@ -207,6 +261,10 @@ const NEW_ITEM_HIGHLIGHT_MS = 2500;
 // list), or null when nothing is loaded.
 let patient = null;
 
+// The signed-in staff member's email, as getPatient reported it. A call
+// saved from this page is shown as logged by them until the record reloads.
+let signedInEmail = "";
+
 // The id from the page address, or "" when there is none.
 const patientId = readPatientId();
 
@@ -231,6 +289,21 @@ const fieldContainers = new Map();
 // The form's scheduled date field (see makeDateField). Set at start up.
 let scheduledDateField = null;
 
+// The form's clinical observations (see makeClinicalSection). Set at start up.
+let formClinical = null;
+
+// The follow-up being edited in the history, or null. Only one at a time.
+// Its fields:
+//   followup  the follow-up as it was when the panel opened
+//   initial   what each box showed when the panel opened, by column name
+//   element   the panel, inside the follow-up's history item
+//   button    the follow-up's Edit button, hidden meanwhile
+//   result, method, notes   the panel's contact result, method and notes boxes
+//   clinical  the panel's clinical observations
+//   save, cancel  its two buttons
+//   saving    true while the change is being sent
+let followupEditor = null;
+
 // ---------------------------------------------------------------------------
 // 2. Start up
 // ---------------------------------------------------------------------------
@@ -241,6 +314,12 @@ document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   // Escape closes an open info tip first, and only that.
   if (hideShownInfoTips()) return;
+  // Then the follow-up edit panel, when focus is inside it; else the open
+  // field editor.
+  if (followupEditor && followupEditor.element.contains(document.activeElement)) {
+    closeFollowupEditor(true);
+    return;
+  }
   if (editing && !editing.saving) closeEditor(true);
 });
 startPage({ viewId: "patient-record", load: loadPatient, clear: clearPatient });
@@ -265,6 +344,7 @@ async function loadPatient() {
   showLoading("Loading the patient's record...");
   try {
     const data = await postToServer({ action: "getPatient", patient_id: patientId });
+    signedInEmail = data.signed_in_as || "";
     renderPatient(data.patient);
     showAccount(data.signed_in_as);
     showState("ready");
@@ -285,6 +365,7 @@ async function loadPatient() {
 function clearPatient() {
   patient = null;
   editing = null;
+  followupEditor = null;
   document.getElementById("patient-name").textContent = "";
   fieldContainers.forEach((container, field) => {
     if (field === "full_name") {
@@ -796,6 +877,9 @@ function parseDayMonthYear(text) {
 function renderTimeline(newFollowupId) {
   const list = document.getElementById("timeline");
   list.replaceChildren();
+  // Rebuilding the list removes any open edit panel. A save still running
+  // from it keeps its own copy and finishes by itself.
+  followupEditor = null;
   const followups = patient.followups;
   updateUpcomingBanner();
   document.getElementById("no-followups-message").hidden = followups.length > 0;
@@ -841,12 +925,14 @@ function makeTimelineItem(followup) {
     [
       ["Contact attempted", formatDate(followup.contact_attempted_date)],
       ["Contact method", choiceLabel("contact_method", followup.contact_method)],
-      ["Socket fit OK", choiceLabel("yes_no_unknown", followup.socket_fit_ok)],
-      ["Device in use", choiceLabel("yes_no_unknown", followup.device_in_use)],
-      ["Pain reported", choiceLabel("yes_no_unknown", followup.pain_reported)],
-      ["Skin damage", choiceLabel("yes_no_unknown", followup.skin_damage_reported)],
-      ["Action needed", choiceLabel("action_needed", followup.action_needed)],
-    ].forEach(([label, value]) => details.appendChild(makeDetailPair(label, value)));
+    ]
+      .concat(
+        CLINICAL_FIELDS.map(({ field, label, choices }) => [
+          label,
+          choiceLabel(choices, followup[field]),
+        ])
+      )
+      .forEach(([label, value]) => details.appendChild(makeDetailPair(label, value)));
     item.appendChild(details);
   }
 
@@ -856,6 +942,9 @@ function makeTimelineItem(followup) {
     notes.textContent = followup.notes_free_text;
     item.appendChild(notes);
   }
+  // A row added on this page before the server answered has no id yet, and
+  // cannot be edited until it has one.
+  if (followup.followup_id) item.appendChild(makeFollowupEditButton(followup));
   return item;
 }
 
@@ -990,6 +1079,383 @@ function sortFollowupsNewestFirst(followups) {
 }
 
 // ---------------------------------------------------------------------------
+// 6a. Clinical observations
+// ---------------------------------------------------------------------------
+/**
+ * Builds the "Clinical observations (optional)" group: five labelled
+ * dropdowns, one for each of CLINICAL_FIELDS. The Add a follow-up form and
+ * the history's edit panel each have one. prefix keeps each dropdown's id
+ * unique, so its label always finds it. Returns:
+ *   element        the group, to put on the page (it starts hidden)
+ *   selects        the dropdowns, by column name
+ *   show(on)       shows or hides the group; hiding also clears every answer,
+ *                  so nothing chosen and then hidden is ever saved
+ *   set(followup)  fills the dropdowns from a saved follow-up
+ *   values()       the answers chosen, by column name, leaving out every
+ *                  dropdown still on "Not observed" or "No action chosen";
+ *                  {} while the group is hidden
+ *   setDisabled(on)  stops or allows changes while a save is running
+ */
+function makeClinicalSection(prefix) {
+  // A fieldset with a legend: a screen reader reads "Clinical observations"
+  // with each dropdown's own label, so the five are heard as one group.
+  const element = document.createElement("fieldset");
+  element.className = "clinical-section";
+  const legend = document.createElement("legend");
+  legend.className = "clinical-title";
+  legend.textContent = "Clinical observations (optional)";
+  const grid = document.createElement("div");
+  grid.className = "form-grid clinical-grid";
+
+  const selects = new Map();
+  CLINICAL_FIELDS.forEach(({ field, label, choices, blank }) => {
+    const wrapper = document.createElement("div");
+    wrapper.className = "form-field";
+    const select = document.createElement("select");
+    select.className = "input";
+    select.id = prefix + "-" + field.replace(/_/g, "-");
+    fillSelect(select, CHOICES[choices], blank);
+    const labelElement = document.createElement("label");
+    labelElement.htmlFor = select.id;
+    labelElement.textContent = label;
+    wrapper.append(labelElement, select);
+    grid.appendChild(wrapper);
+    selects.set(field, select);
+  });
+  element.append(legend, grid);
+  element.hidden = true;
+
+  function clear() {
+    selects.forEach((select) => {
+      select.value = "";
+    });
+  }
+
+  return {
+    element,
+    selects,
+    show(on) {
+      element.hidden = !on;
+      if (!on) clear();
+    },
+    set(followup) {
+      CLINICAL_FIELDS.forEach(({ field, choices }) => {
+        const value = followup[field] || "";
+        const known = CHOICES[choices].some(([choice]) => choice === value);
+        selects.get(field).value = known ? value : "";
+      });
+    },
+    values() {
+      const values = {};
+      if (element.hidden) return values;
+      selects.forEach((select, field) => {
+        if (select.value) values[field] = select.value;
+      });
+      return values;
+    },
+    setDisabled(on) {
+      selects.forEach((select) => {
+        select.disabled = on;
+      });
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 6b. Editing a follow-up in the history
+// ---------------------------------------------------------------------------
+// Each follow-up in the history has an Edit button. It opens a panel inside
+// that item with how the contact went, the method, the clinical
+// observations and the notes, filled in with what is saved, plus Save and
+// Cancel. Save sends only what changed, through the updateFollowup action,
+// whose Audit Log row names the changed fields, never their values. This is
+// how a nurse adds observations she did not record at the time of the call
+// (for example a call logged from the dashboard), or corrects a wrong one.
+
+// Gives each edit panel its own ids. Only one is open at a time, but a panel
+// that is closing can still be on the page for a moment.
+let followupEditorCount = 0;
+
+/** Words that say which follow-up is meant, for example "Week 2 on 15 Sep 2026". */
+function describeFollowup(followup) {
+  return (
+    choiceLabel("followup_type", followup.followup_type) +
+    " on " +
+    (formatDate(followup.scheduled_date) || "no date")
+  );
+}
+
+/** The Edit button at the foot of a follow-up in the history. */
+function makeFollowupEditButton(followup) {
+  const button = makeActionButton("Edit", "followup-edit-button");
+  button.setAttribute("aria-label", "Edit follow-up, " + describeFollowup(followup));
+  // Lets focus go back to this follow-up's button after the list is rebuilt.
+  button.dataset.followupId = followup.followup_id;
+  button.addEventListener("click", () => openFollowupEditor(followup, button));
+  return button;
+}
+
+/**
+ * The line at the top of the edit panel saying whose record this is: who
+ * had the contact and when. It cannot be edited, here or on the server
+ * (see FOLLOWUP_AUTHOR_FIELDS in backend/Code.gs), so a nurse adding notes
+ * later sees that she is adding to someone else's record.
+ */
+function describeLoggedBy(followup) {
+  if (!followup.contact_successful) {
+    return "Not logged yet. Saving how the contact went logs it under your name.";
+  }
+  const when = loggedDay(followup);
+  const on = when ? " on " + formatDate(when) : "";
+  if (followup.completed_by) return "Logged by " + followup.completed_by + on + ".";
+  return "Logged" + on + ". Who logged it was not recorded.";
+}
+
+/**
+ * The day a contact was logged, as YYYY-MM-DD in South Africa: from
+ * completed_at (a moment in time), else from contact_attempted_date.
+ */
+function loggedDay(followup) {
+  const moment = followup.completed_at ? new Date(followup.completed_at) : null;
+  if (moment && !isNaN(moment.getTime())) {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Johannesburg",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(moment);
+  }
+  return followup.contact_attempted_date || "";
+}
+
+/** One labelled box in the edit panel. */
+function makeEditorField(id, labelText, control, wide) {
+  const wrapper = document.createElement("div");
+  wrapper.className = wide ? "form-field form-field-wide" : "form-field";
+  const label = document.createElement("label");
+  label.htmlFor = id;
+  label.textContent = labelText;
+  control.id = id;
+  wrapper.append(label, control);
+  return wrapper;
+}
+
+/**
+ * Opens the edit panel for one follow-up, inside its history item, and
+ * closes any other one first. Focus goes to "How did the contact go?".
+ */
+function openFollowupEditor(followup, button) {
+  if (followupEditor && followupEditor.saving) return;
+  closeFollowupEditor(false);
+  followupEditorCount++;
+  const prefix = "edit-" + followupEditorCount;
+
+  const element = document.createElement("div");
+  element.className = "followup-editor";
+  element.setAttribute("role", "group");
+  element.setAttribute("aria-label", "Edit follow-up, " + describeFollowup(followup));
+
+  const result = document.createElement("select");
+  result.className = "input";
+  fillSelect(result, CHOICES.contact_successful, "Not contacted yet");
+  const method = document.createElement("select");
+  method.className = "input";
+  fillSelect(method, CHOICES.contact_method, "Not recorded");
+  const notes = document.createElement("textarea");
+  notes.className = "input";
+  notes.rows = 3;
+  notes.maxLength = 2000;
+  const clinical = makeClinicalSection(prefix);
+
+  const grid = document.createElement("div");
+  grid.className = "form-grid";
+  const clinicalSlot = document.createElement("div");
+  clinicalSlot.className = "form-field-wide";
+  clinicalSlot.appendChild(clinical.element);
+  grid.append(
+    makeEditorField(prefix + "-result", "How did the contact go?", result),
+    makeEditorField(prefix + "-method", "Contact method", method),
+    clinicalSlot,
+    makeEditorField(prefix + "-notes", "Notes", notes, true)
+  );
+
+  const error = document.createElement("p");
+  error.className = "field-error";
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  const save = makeActionButton("Save", "button-primary");
+  save.setAttribute("aria-label", "Save follow-up, " + describeFollowup(followup));
+  const cancel = makeActionButton("Cancel", "");
+  cancel.setAttribute("aria-label", "Cancel, " + describeFollowup(followup));
+  const buttons = document.createElement("div");
+  buttons.className = "editor-buttons";
+  buttons.append(save, cancel);
+  const author = document.createElement("p");
+  author.className = "followup-editor-author";
+  author.textContent = describeLoggedBy(followup);
+  element.append(author, grid, error, buttons);
+
+  // Fill in what is saved. A value not on a list (typed into the Sheet by
+  // hand) shows as blank rather than being changed on Save.
+  const known = (list, value) => (list.some(([choice]) => choice === value) ? value : "");
+  result.value = known(CHOICES.contact_successful, followup.contact_successful || "");
+  method.value = known(CHOICES.contact_method, followup.contact_method || "");
+  notes.value = followup.notes_free_text || "";
+  clinical.set(followup);
+  clinical.element.hidden = !CLINICAL_RESULTS.includes(result.value);
+  // What the panel showed when it opened. Save compares with this, so a
+  // value it could not show is never cleared by a save that did not touch it.
+  const initial = { contact_successful: result.value, contact_method: method.value };
+  initial.notes_free_text = notes.value.trim();
+  clinical.selects.forEach((select, field) => {
+    initial[field] = select.value;
+  });
+
+  // The same rules as the Add a follow-up form: choosing a result fills in
+  // Phone when no method is chosen, and shows or hides the observations.
+  result.addEventListener("change", () => {
+    if (result.value && !method.value) method.value = "phone";
+    clinical.show(CLINICAL_RESULTS.includes(result.value));
+  });
+  save.addEventListener("click", () => saveFollowupEdit());
+  cancel.addEventListener("click", () => closeFollowupEditor(true));
+
+  button.hidden = true;
+  button.parentNode.appendChild(element); // the Edit button is the item's last part
+  followupEditor = {
+    followup,
+    initial,
+    element,
+    button,
+    result,
+    method,
+    notes,
+    clinical,
+    error,
+    save,
+    cancel,
+    saving: false,
+  };
+  result.focus();
+}
+
+/**
+ * Closes the edit panel without saving. With returnFocus, keyboard focus
+ * goes back to the follow-up's Edit button.
+ */
+function closeFollowupEditor(returnFocus) {
+  if (!followupEditor || followupEditor.saving) return;
+  const { element, button } = followupEditor;
+  followupEditor = null;
+  element.remove();
+  button.hidden = false;
+  if (returnFocus) button.focus();
+}
+
+/**
+ * What the edit panel changes, as { column: new value }, leaving out
+ * everything that stays the same. Besides the boxes themselves:
+ *  - Clinical observations hidden because the result was changed to No
+ *    answer or Not contacted yet are cleared, so no observation is left on
+ *    a contact that reached nobody. Hidden ones on a row whose result was
+ *    not changed are left as they are.
+ *  - A result chosen for a follow-up with no contact date gets today's
+ *    date, which the server needs for any logged contact (the Add a
+ *    follow-up form does the same).
+ *  - A result taken back to Not contacted yet also clears the contact date,
+ *    so the follow-up shows as planned again.
+ */
+function followupChanges(state) {
+  const before = state.followup;
+  const changes = {};
+  const put = (field, value) => {
+    if (value !== state.initial[field]) changes[field] = value;
+  };
+  const result = state.result.value;
+  put("contact_successful", result);
+  put("contact_method", state.method.value);
+  put("notes_free_text", state.notes.value.trim());
+  const resultChanged = "contact_successful" in changes;
+  if (!state.clinical.element.hidden) {
+    CLINICAL_FIELDS.forEach(({ field }) => put(field, state.clinical.selects.get(field).value));
+  } else if (resultChanged) {
+    // Clear whatever is saved, shown in the panel or not.
+    CLINICAL_FIELDS.forEach(({ field }) => {
+      if (before[field]) changes[field] = "";
+    });
+  }
+  if (result && !before.contact_attempted_date) {
+    changes.contact_attempted_date = todayInSouthAfrica();
+  } else if (!result && resultChanged && before.contact_attempted_date) {
+    changes.contact_attempted_date = "";
+  }
+  return changes;
+}
+
+/**
+ * Saves the edit panel through the updateFollowup action. While it is
+ * sending, everything in the panel is disabled and Save shows a spinner. If
+ * it fails, the reason shows in the panel and it stays open with what was
+ * chosen. On success the history is rebuilt with that follow-up highlighted.
+ */
+async function saveFollowupEdit() {
+  const state = followupEditor;
+  if (!state || state.saving) return;
+  const changes = followupChanges(state);
+  if (Object.keys(changes).length === 0) {
+    closeFollowupEditor(true);
+    showToast("Nothing to save: no changes were made.", "success");
+    return;
+  }
+
+  const controls = [state.result, state.method, state.notes];
+  const setPanelBusy = (busy) => {
+    setBusy([state.save, state.cancel], state.save, busy);
+    controls.forEach((control) => {
+      control.disabled = busy;
+    });
+    state.clinical.setDisabled(busy);
+  };
+  state.saving = true;
+  setPanelBusy(true);
+  state.error.hidden = true;
+  let answer;
+  try {
+    answer = await postToServer({
+      action: "updateFollowup",
+      followup_id: state.followup.followup_id,
+      changes,
+    });
+  } catch (err) {
+    state.saving = false;
+    setPanelBusy(false);
+    if (err.code === "auth_required" || err.code === "not_allowed") {
+      showLoadError(err);
+      return;
+    }
+    const message = "Not saved: " + (err.serverMessage || err.message);
+    state.error.textContent = message;
+    state.error.hidden = false;
+    showToast(message, "error");
+    if (state.element.isConnected) state.save.focus();
+    return;
+  }
+
+  // Show the server's copy of the row (or this page's own, for an older web
+  // app that does not send it back), highlighted.
+  const id = state.followup.followup_id;
+  const saved = answer.followup || Object.assign({}, state.followup, changes);
+  patient.followups = patient.followups.map((f) => (f.followup_id === id ? saved : f));
+  sortFollowupsNewestFirst(patient.followups);
+  renderTimeline(id);
+  showToast("Saved: changes to the " + describeFollowup(saved) + ".", "success");
+  const button = Array.from(
+    document.getElementById("timeline").querySelectorAll(".followup-edit-button")
+  ).find((b) => b.dataset.followupId === id);
+  if (button) button.focus();
+}
+
+// ---------------------------------------------------------------------------
 // 7. Adding a follow-up
 // ---------------------------------------------------------------------------
 /** Fills the form's dropdowns and wires its buttons. Runs once at start up. */
@@ -1003,11 +1469,15 @@ function setUpFollowupForm() {
     "Not contacted yet"
   );
   fillSelect(document.getElementById("new-contact-method"), CHOICES.contact_method, "Not recorded");
+  formClinical = makeClinicalSection("new");
+  document.getElementById("new-clinical-slot").appendChild(formClinical.element);
   // Choosing how the contact went usually means a phone call, so the method
-  // fills in as Phone when it is still empty. It can be changed.
+  // fills in as Phone when it is still empty. It can be changed. The result
+  // also shows or hides the clinical observations (see CLINICAL_RESULTS).
   document.getElementById("new-contact-successful").addEventListener("change", (event) => {
     const method = document.getElementById("new-contact-method");
     if (event.target.value && !method.value) method.value = "phone";
+    formClinical.show(CLINICAL_RESULTS.includes(event.target.value));
   });
   document.getElementById("followup-form").addEventListener("submit", (event) => {
     event.preventDefault(); // stay on this page; the save happens in the background
@@ -1033,6 +1503,7 @@ function resetFollowupForm() {
   document.getElementById("new-contact-successful").value = "";
   document.getElementById("new-contact-method").value = "";
   document.getElementById("new-notes").value = "";
+  formClinical.show(false);
   showFormError("");
   hideDuplicatePrompt();
   document.getElementById("new-scheduled-date-error").hidden = true;
@@ -1074,6 +1545,7 @@ async function saveNewFollowup(addAsNew) {
     followup.contact_successful = entry.contact_successful;
     followup.contact_attempted_date = todayInSouthAfrica();
   }
+  Object.assign(followup, entry.clinical);
   if (entry.notes_free_text) followup.notes_free_text = entry.notes_free_text;
 
   const button = document.getElementById(addAsNew ? "add-as-new-button" : "add-followup-button");
@@ -1082,7 +1554,10 @@ async function saveNewFollowup(addAsNew) {
 
   // Show the new follow-up straight away, without loading the record again.
   const saved = Object.assign({}, followup, { followup_id: answer.followup_id });
-  if (answer.contact_logged) saved.completed_at = new Date().toISOString();
+  if (answer.contact_logged) {
+    saved.completed_at = new Date().toISOString();
+    saved.completed_by = signedInEmail;
+  }
   finishFormSave(
     saved,
     answer.contact_logged ? "Saved: the contact was logged." : "Saved: the follow-up is planned."
@@ -1105,10 +1580,13 @@ async function logAgainstExisting() {
     return;
   }
   const target = duplicateMatch;
-  const contact = {
-    contact_successful: entry.contact_successful,
-    contact_attempted_date: todayInSouthAfrica(),
-  };
+  const contact = Object.assign(
+    {
+      contact_successful: entry.contact_successful,
+      contact_attempted_date: todayInSouthAfrica(),
+    },
+    entry.clinical
+  );
   if (entry.contact_method) contact.contact_method = entry.contact_method;
   if (entry.notes_free_text) contact.notes_free_text = entry.notes_free_text;
 
@@ -1133,6 +1611,7 @@ async function logAgainstExisting() {
         followup_type: target.followup_type,
         scheduled_date: target.scheduled_date,
         completed_at: new Date().toISOString(),
+        completed_by: signedInEmail,
       },
       contact,
       { followup_id: answer.followup_id }
@@ -1176,6 +1655,8 @@ function readFollowupForm() {
     contact_successful: document.getElementById("new-contact-successful").value,
     contact_method: document.getElementById("new-contact-method").value,
     notes_free_text: document.getElementById("new-notes").value.trim(),
+    // Only the observations actually chosen; empty while the section is hidden.
+    clinical: formClinical.values(),
   };
 }
 

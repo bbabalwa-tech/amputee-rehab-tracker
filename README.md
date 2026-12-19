@@ -94,11 +94,15 @@ Built so far:
   practitioner). Each name opens that patient's record, whether or not
   they have a follow-up due. Every dashboard load is written to the
   Audit Log. 178 offline tests in all.
-
-Coming next:
-
-- Follow-up form: log the full result of each call or visit (socket fit,
-  pain, skin, action needed). The table buttons already log the basic call.
+- Clinical observations on follow-ups: once a contact reached the patient
+  (Reached or Partly reached), the Add a follow-up form on the patient page
+  asks socket fit, device in use, pain, skin damage and action needed, all
+  optional. Every follow-up in the history has an **Edit** button to change
+  how the contact went, the method, the observations and the notes, so
+  observations can be added later to calls logged from the dashboard. The
+  panel shows who logged the contact, and an edit never changes that: the
+  backend keeps `completed_by` and `completed_at` with whoever had the
+  contact, and the Audit Log records who edited. 193 offline tests in all.
 
 The full V1 plan is in the
 [V1 build spec](https://claude.ai/artifact/Fm5Bq1CFFaVpWYRzLkySze).

@@ -111,13 +111,36 @@ const FOLLOWUP_REQUIRED_FIELDS = ["patient_id", "scheduled_date", "followup_type
 // are thrown away, so nobody can fake an id, a completion time or an author.
 const FOLLOWUP_SERVER_FILLED_FIELDS = ["followup_id", "completed_at", "completed_by"];
 
-// Follow-up fields updateFollowup() refuses to change: the server-filled ones,
-// plus patient_id, so a follow-up can never be moved to another patient.
-const FOLLOWUP_LOCKED_FIELDS = FOLLOWUP_SERVER_FILLED_FIELDS.concat(["patient_id"]);
+// Follow-up fields updateFollowup() refuses with an error: its own id, and
+// patient_id, so a follow-up can never be moved to another patient.
+const FOLLOWUP_LOCKED_FIELDS = ["followup_id", "patient_id"];
 
-// The fields that describe a contact. When updateFollowup() changes one of
-// them, completed_at and completed_by are filled in again (or emptied, when
-// the contact result is taken away).
+// Who had the contact, and when. These are the clinical author of the
+// follow-up's observations, so the server fills them once, when a contact
+// is first logged on the row, and a later edit never changes them (who
+// edited what, and when, is in the Audit Log). updateFollowup() drops them
+// without an error if a caller sends them.
+const FOLLOWUP_AUTHOR_FIELDS = ["completed_by", "completed_at"];
+
+// The only fields updateFollowup() and logAgainstFollowup() write from what
+// the caller sends. Anything else (apart from the two lists above) is refused.
+const FOLLOWUP_EDITABLE_FIELDS = [
+  "scheduled_date",
+  "followup_type",
+  "contact_attempted_date",
+  "contact_successful",
+  "contact_method",
+  "socket_fit_ok",
+  "device_in_use",
+  "pain_reported",
+  "skin_damage_reported",
+  "action_needed",
+  "notes_free_text",
+];
+
+// The fields that describe a contact. logAgainstFollowup() accepts these
+// (plus notes), and when updateFollowup() changes one of them, its Audit Log
+// line also says how the contact went.
 const FOLLOWUP_CONTACT_FIELDS = [
   "contact_attempted_date",
   "contact_successful",
@@ -784,17 +807,25 @@ function updatePatient(patientId, changes, actorEmail) {
  * fields, never their values.
  *
  * The rules:
- *  - followup_id, patient_id, completed_at and completed_by cannot be
- *    changed. A request that tries is refused.
- *  - Every field must be a column on the Followups tab.
+ *  - followup_id and patient_id cannot be changed. A request that tries is
+ *    refused.
+ *  - completed_by and completed_at cannot be changed either: they say who
+ *    had the contact and observed the signs (the clinical author), not who
+ *    last edited the row. If a caller sends them, they are dropped without
+ *    an error and the rest of the request goes ahead.
+ *  - Only the fields in FOLLOWUP_EDITABLE_FIELDS are accepted, and each must
+ *    be a column on the Followups tab.
  *  - scheduled_date and followup_type cannot be emptied.
  *  - Dropdown fields must hold one of the allowed values, and dates must be
  *    written as YYYY-MM-DD.
  *  - A row with a contact result (contact_successful) must also have the day
  *    the contact was tried (contact_attempted_date), as in addFollowup.
- *  - When a contact field changes, completed_at and completed_by are set to
- *    now and the signed-in person. If the change takes the contact result
- *    away, they are emptied.
+ *  - completed_at and completed_by are filled with now and the signed-in
+ *    person only when a contact is logged on a row that has none yet (for
+ *    example a planned follow-up). After that an edit never overwrites
+ *    them. They are emptied only if the change takes the contact result
+ *    away. Who made each edit, and when, is the Audit Log row's user_email
+ *    and timestamp.
  *
  * @param {string} followupId  The follow-up to change.
  * @param {Object} changes     Column names and their new values, for example
@@ -920,12 +951,17 @@ function updateFollowupRow_(followupId, changes, actorEmail, options) {
     if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
       return { ok: false, error: "changes must be an object of column names and new values." };
     }
-    const fields = Object.keys(changes);
+    // completed_by and completed_at are dropped here, before anything else,
+    // so a caller can never set who had the contact or when.
+    const fields = Object.keys(changes).filter(function (field) {
+      return FOLLOWUP_AUTHOR_FIELDS.indexOf(field) === -1;
+    });
     if (fields.length === 0) {
       return { ok: false, error: "changes is empty: send at least one field to change." };
     }
 
-    // Step 2: fields nobody may change this way.
+    // Step 2: fields nobody may change this way, then anything that is not
+    // on the list of editable fields.
     const locked = fields.filter(function (field) {
       return FOLLOWUP_LOCKED_FIELDS.indexOf(field) !== -1;
     });
@@ -933,6 +969,15 @@ function updateFollowupRow_(followupId, changes, actorEmail, options) {
       return {
         ok: false,
         error: "These fields cannot be changed: " + locked.join(", ") + ".",
+      };
+    }
+    const notEditable = fields.filter(function (field) {
+      return FOLLOWUP_EDITABLE_FIELDS.indexOf(field) === -1;
+    });
+    if (notEditable.length > 0) {
+      return {
+        ok: false,
+        error: "Not a follow-up field that can be changed: " + notEditable.join(", ") + ".",
       };
     }
 
@@ -1010,21 +1055,32 @@ function updateFollowupRow_(followupId, changes, actorEmail, options) {
       return { ok: true, changed_fields: [], followup: before };
     }
 
-    // Step 9: a changed contact also changes who completed it, and when.
+    // Step 9: who had the contact, and when (completed_by, completed_at).
+    // They belong to whoever logged the contact, so they are filled only
+    // when a contact is logged on a row that has none yet (for example a
+    // planned follow-up), and an edit never overwrites them. They are
+    // emptied only when the contact result itself is taken away, because
+    // then there is no contact left to have an author. Who made each edit,
+    // and when, is in the Audit Log row written below.
     const now = new Date().toISOString();
     const userEmail = actorEmail || Session.getEffectiveUser().getEmail();
     const contactChanged = changed.some(function (field) {
       return FOLLOWUP_CONTACT_FIELDS.indexOf(field) !== -1;
     });
     const toWrite = changed.slice();
-    if (contactChanged) {
-      const logged = !isBlank_(after.contact_successful);
-      record.completed_at = logged ? now : "";
-      record.completed_by = logged ? userEmail : "";
-      ["completed_at", "completed_by"].forEach(function (field) {
-        if (headers.indexOf(field) !== -1) toWrite.push(field);
-      });
-    }
+    const authorValues = { completed_by: userEmail, completed_at: now };
+    const loggedNow = !isBlank_(after.contact_successful);
+    const resultTakenAway = changed.indexOf("contact_successful") !== -1 && !loggedNow;
+    FOLLOWUP_AUTHOR_FIELDS.forEach(function (field) {
+      if (headers.indexOf(field) === -1) return;
+      if (loggedNow && isBlank_(before[field])) {
+        record[field] = authorValues[field];
+        toWrite.push(field);
+      } else if (resultTakenAway && !isBlank_(before[field])) {
+        record[field] = "";
+        toWrite.push(field);
+      }
+    });
 
     // Step 10: write the cells, then save them on their own, before the log
     // row and any formatting, so a later refusal cannot undo them.
