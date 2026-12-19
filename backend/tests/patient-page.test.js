@@ -851,3 +851,339 @@ test("patient page 29. refused accounts are told who can add them; Last updated 
     assert.match(html, /id="error-hint"/, file);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Clinical observations on the Add a follow-up form
+// ---------------------------------------------------------------------------
+
+// The five clinical observation columns, in the order the dropdowns show.
+const CLINICAL_ORDER = [
+  "socket_fit_ok",
+  "device_in_use",
+  "pain_reported",
+  "skin_damage_reported",
+  "action_needed",
+];
+
+/** A clinical observations group's five dropdowns, by column name. */
+function clinicalSelects(container) {
+  const selects = container.querySelector(".clinical-section").querySelectorAll("select");
+  return Object.fromEntries(CLINICAL_ORDER.map((field, i) => [field, selects[i]]));
+}
+
+/** Picks a value in a dropdown the way a person does: the value, then a change event. */
+function choose(select, value) {
+  select.value = value;
+  dispatch(select, "change");
+}
+
+test("patient page 30. the clinical observations stay hidden until Reached or Partly reached", () => {
+  const t = patientPage();
+  const f = form(t);
+  const section = t.document.getElementById("new-clinical-slot").querySelector(".clinical-section");
+  assert.equal(section.tagName, "FIELDSET", "one group a screen reader announces");
+  assert.equal(section.querySelector("legend").textContent, "Clinical observations (optional)");
+  assert.equal(section.hidden, true, "hidden while nobody has been contacted");
+
+  for (const [result, hidden] of [
+    ["yes", false],
+    ["no", true],
+    ["partial", false],
+    ["", true],
+  ]) {
+    choose(f.result, result);
+    assert.equal(section.hidden, hidden, "result " + (result || "blank"));
+  }
+
+  // Five labelled dropdowns, each starting on its "nothing observed" choice.
+  const labels = section.querySelectorAll("label");
+  assert.deepEqual(
+    labels.map((l) => l.textContent),
+    ["Socket fit OK", "Device in use", "Pain reported", "Skin damage", "Action needed"]
+  );
+  const selects = section.querySelectorAll("select");
+  labels.forEach((label, i) => assert.equal(label.htmlFor, selects[i].id, "label finds its box"));
+  assert.deepEqual(
+    selects.map((s) => [s.children[0].textContent, s.children[0].value]),
+    [
+      ["Not observed", ""],
+      ["Not observed", ""],
+      ["Not observed", ""],
+      ["Not observed", ""],
+      ["No action chosen", ""],
+    ]
+  );
+  assert.deepEqual(
+    selects[0].children.slice(1).map((o) => [o.value, o.textContent]),
+    [
+      ["yes", "Yes"],
+      ["no", "No"],
+      ["unknown", "Unknown"],
+    ]
+  );
+  // The values are exactly the ones the server and the Sheet accept.
+  assert.deepEqual(
+    selects[4].children.slice(1).map((o) => [o.value, o.textContent]),
+    [
+      ["none", "None"],
+      ["book_fitting_adjustment", "Book fitting adjustment"],
+      ["book_repair", "Book repair"],
+      ["home_visit", "Home visit"],
+      ["escalate_clinical", "Escalate clinical"],
+    ]
+  );
+});
+
+test("patient page 31. changing Reached to No answer hides and clears the observations", () => {
+  const t = patientPage();
+  const f = form(t);
+  choose(f.result, "yes");
+  const selects = clinicalSelects(t.document.getElementById("new-clinical-slot"));
+  choose(selects.socket_fit_ok, "no");
+  choose(selects.action_needed, "book_fitting_adjustment");
+
+  choose(f.result, "no");
+  CLINICAL_ORDER.forEach((field) => assert.equal(selects[field].value, "", field));
+  // Choosing Reached again does not bring the old answers back.
+  choose(f.result, "yes");
+  CLINICAL_ORDER.forEach((field) => assert.equal(selects[field].value, "", field));
+
+  choose(selects.pain_reported, "yes");
+  choose(f.result, "no");
+  f.type.value = "month_6"; // no planned Month 6 nearby, so no duplicate question
+  f.submit();
+  assert.equal(t.sent.length, 1);
+  CLINICAL_ORDER.forEach((field) => assert.equal(t.sent[0].followup[field], undefined, field));
+});
+
+test("patient page 32. only the observations chosen are sent, never Not observed", async () => {
+  const t = patientPage();
+  const f = form(t);
+  f.date.value = "08/12/2026";
+  f.type.value = "ad_hoc";
+  choose(f.result, "yes");
+  const selects = clinicalSelects(t.document.getElementById("new-clinical-slot"));
+  choose(selects.socket_fit_ok, "no");
+  choose(selects.skin_damage_reported, "unknown");
+  choose(selects.action_needed, "book_fitting_adjustment");
+  f.submit();
+
+  assert.deepEqual(t.sent[0], {
+    action: "addFollowup",
+    followup: {
+      patient_id: "p1",
+      scheduled_date: "2026-12-08",
+      followup_type: "ad_hoc",
+      contact_method: "phone",
+      contact_successful: "yes",
+      contact_attempted_date: TEST_TODAY,
+      socket_fit_ok: "no",
+      skin_damage_reported: "unknown",
+      action_needed: "book_fitting_adjustment",
+    },
+  });
+
+  // Saved: the history shows the answers and the form is empty and hidden again.
+  await t.serverSays.ok({ followup_id: "f-new", contact_logged: true });
+  const first = t.timeline.children[0];
+  assert.match(first.textContent, /Socket fit OKNo/);
+  assert.match(first.textContent, /Action neededBook fitting adjustment/);
+  assert.match(first.textContent, /Device in useNot recorded/);
+  const section = t.document.getElementById("new-clinical-slot").querySelector(".clinical-section");
+  assert.equal(section.hidden, true);
+  CLINICAL_ORDER.forEach((field) => assert.equal(selects[field].value, "", field));
+});
+
+test("patient page 33. Log against existing carries the observations to the planned follow-up", () => {
+  const t = patientPage({ patient: { followups: [followup("m3", "2026-12-10", "month_3")] } });
+  const f = form(t);
+  f.type.value = "month_3";
+  choose(f.result, "partial");
+  choose(clinicalSelects(t.document.getElementById("new-clinical-slot")).device_in_use, "no");
+  f.submit();
+  click(t.document.getElementById("log-against-button"));
+  assert.deepEqual(t.sent[0], {
+    action: "logAgainstFollowup",
+    followup_id: "m3",
+    contact: {
+      contact_successful: "partial",
+      contact_attempted_date: TEST_TODAY,
+      device_in_use: "no",
+      contact_method: "phone",
+    },
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Editing a follow-up in the history
+// ---------------------------------------------------------------------------
+
+/** The Edit button of the history item for one date and type. */
+function editButtonFor(t, dateText, typeText) {
+  return itemFor(t, dateText, typeText).querySelector(".followup-edit-button");
+}
+
+/** The open edit panel's parts. */
+function editorParts(t) {
+  const panel = t.timeline.querySelector(".followup-editor");
+  const selects = panel.querySelectorAll("select");
+  return {
+    panel,
+    result: selects[0],
+    method: selects[1],
+    clinical: clinicalSelects(panel),
+    section: panel.querySelector(".clinical-section"),
+    notes: panel.querySelector("textarea"),
+    save: panel.querySelectorAll("button").find((b) => b.textContent === "Save"),
+    cancel: panel.querySelectorAll("button").find((b) => b.textContent === "Cancel"),
+    error: panel.querySelector(".field-error"),
+  };
+}
+
+test("patient page 34. each follow-up has an Edit button that opens a filled-in panel", () => {
+  const t = patientPage();
+  const items = t.timeline.children;
+  assert.equal(items.length, 2);
+  items.forEach((item) => assert.ok(item.querySelector(".followup-edit-button"), "every item"));
+  const button = editButtonFor(t, "15 Sep 2026", "Week 2");
+  assert.equal(button.getAttribute("aria-label"), "Edit follow-up, Week 2 on 15 Sep 2026");
+
+  click(button);
+  const e = editorParts(t);
+  assert.equal(button.hidden, true, "the button makes way for the panel");
+  assert.equal(e.panel.getAttribute("aria-label"), "Edit follow-up, Week 2 on 15 Sep 2026");
+  assert.equal(e.result.value, "yes");
+  assert.equal(e.method.value, "phone");
+  assert.equal(e.notes.value, "Walking with crutches.");
+  assert.equal(e.section.hidden, false, "Reached: the observations show");
+  assert.equal(e.clinical.socket_fit_ok.value, "yes");
+  assert.equal(e.clinical.pain_reported.value, "no");
+  assert.equal(e.clinical.device_in_use.value, "");
+  assert.equal(t.document.activeElement, e.result);
+
+  // Only one panel at a time.
+  click(editButtonFor(t, "4 Dec 2026", "Week 6"));
+  assert.equal(t.timeline.querySelectorAll(".followup-editor").length, 1);
+  assert.equal(button.hidden, false);
+});
+
+test("patient page 35. Save sends only what changed through updateFollowup, then shows it", async () => {
+  const t = patientPage();
+  click(editButtonFor(t, "15 Sep 2026", "Week 2"));
+  const e = editorParts(t);
+  choose(e.clinical.device_in_use, "no");
+  choose(e.clinical.action_needed, "book_repair");
+  e.notes.value = "Walking with crutches.  "; // only spaces added: not a change
+  click(e.save);
+  click(e.save); // a second press while saving does nothing
+
+  assert.equal(t.sent.length, 1);
+  assert.deepEqual(t.sent[0], {
+    action: "updateFollowup",
+    followup_id: "f1",
+    changes: { device_in_use: "no", action_needed: "book_repair" },
+  });
+  assert.equal(e.save.disabled, true);
+  assert.equal(e.clinical.device_in_use.disabled, true);
+
+  const saved = Object.assign(fakePatient().followups[1], {
+    device_in_use: "no",
+    action_needed: "book_repair",
+  });
+  await t.serverSays.ok({ changed_fields: ["device_in_use", "action_needed"], followup: saved });
+  assert.equal(t.timeline.querySelector(".followup-editor"), null);
+  const item = itemFor(t, "15 Sep 2026", "Week 2");
+  assert.ok(item.classList.contains("is-new"));
+  assert.match(item.textContent, /Device in useNo/);
+  assert.match(item.textContent, /Action neededBook repair/);
+  assert.equal(t.toast.textContent, "Saved: changes to the Week 2 on 15 Sep 2026.");
+  assert.equal(t.document.activeElement, item.querySelector(".followup-edit-button"));
+});
+
+test("patient page 36. a planned follow-up: Reached adds today's date; Not contacted yet clears it", () => {
+  const t = patientPage();
+  click(editButtonFor(t, "4 Dec 2026", "Week 6"));
+  let e = editorParts(t);
+  assert.equal(e.result.value, "");
+  assert.equal(e.section.hidden, true);
+  choose(e.result, "yes");
+  assert.equal(e.method.value, "phone");
+  assert.equal(e.section.hidden, false);
+  choose(e.clinical.socket_fit_ok, "yes");
+  click(e.save);
+  assert.deepEqual(t.sent[0].changes, {
+    contact_successful: "yes",
+    contact_method: "phone",
+    socket_fit_ok: "yes",
+    contact_attempted_date: TEST_TODAY,
+  });
+
+  // Taking a logged call back to "Not contacted yet" makes it planned again.
+  const logged = followup("w6", "2026-12-04", "week_6", { date: "2026-12-05", result: "no" });
+  const t2 = patientPage({ patient: { followups: [logged] } });
+  click(editButtonFor(t2, "4 Dec 2026", "Week 6"));
+  e = editorParts(t2);
+  choose(e.result, "");
+  click(e.save);
+  assert.deepEqual(t2.sent[0].changes, { contact_successful: "", contact_attempted_date: "" });
+});
+
+test("patient page 37. Reached changed to No answer clears saved observations; untouched rows keep theirs", () => {
+  const t = patientPage();
+  click(editButtonFor(t, "15 Sep 2026", "Week 2"));
+  let e = editorParts(t);
+  choose(e.result, "no");
+  assert.equal(e.section.hidden, true);
+  click(e.save);
+  // socket_fit_ok and pain_reported were saved, so they are cleared; the
+  // three empty ones stay as they are.
+  assert.deepEqual(t.sent[0].changes, {
+    contact_successful: "no",
+    socket_fit_ok: "",
+    pain_reported: "",
+  });
+
+  // A No answer row with an old observation in the Sheet: editing only its
+  // notes leaves the hidden observation alone.
+  const old = followup("w6", "2026-12-04", "week_6", { date: "2026-12-05", result: "no" });
+  old.socket_fit_ok = "yes";
+  const t2 = patientPage({ patient: { followups: [old] } });
+  click(editButtonFor(t2, "4 Dec 2026", "Week 6"));
+  e = editorParts(t2);
+  e.notes.value = "Phone off.";
+  click(e.save);
+  assert.deepEqual(t2.sent[0].changes, { notes_free_text: "Phone off." });
+});
+
+test("patient page 38. Cancel, Escape and no change send nothing; a refused save keeps the panel", async () => {
+  const t = patientPage();
+  const button = editButtonFor(t, "15 Sep 2026", "Week 2");
+  click(button);
+  click(editorParts(t).cancel);
+  assert.equal(t.timeline.querySelector(".followup-editor"), null);
+  assert.equal(t.document.activeElement, button);
+
+  click(button);
+  pressKey(t.document, "Escape");
+  assert.equal(t.timeline.querySelector(".followup-editor"), null);
+  assert.equal(t.document.activeElement, button);
+
+  click(button);
+  click(editorParts(t).save);
+  assert.equal(t.sent.length, 0);
+  assert.equal(t.toast.textContent, "Nothing to save: no changes were made.");
+  assert.equal(t.timeline.querySelector(".followup-editor"), null);
+
+  click(button);
+  const e = editorParts(t);
+  choose(e.clinical.skin_damage_reported, "yes");
+  click(e.save);
+  await t.serverSays.fail("Google Sheets refused the update.");
+  assert.ok(e.panel.isConnected, "the panel stays open");
+  assert.equal(e.error.hidden, false);
+  assert.equal(e.error.textContent, "Not saved: Google Sheets refused the update.");
+  assert.equal(e.clinical.skin_damage_reported.value, "yes");
+  assert.equal(e.clinical.skin_damage_reported.disabled, false);
+  assert.equal(e.save.disabled, false);
+  assert.equal(t.document.activeElement, e.save);
+});

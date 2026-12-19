@@ -1851,6 +1851,50 @@ h2 {
   background: var(--surface-card);
 }
 
+/* Clinical observations: the five dropdowns in the Add a follow-up form and
+   in a follow-up's edit panel. A thin Sunshine line on the left groups them
+   as one set of clinical signals, the same mark as the "No upcoming
+   follow-ups" banner. They slide in when Reached or Partly reached is
+   chosen; --transition-med is 0ms for people who ask for less motion. */
+.clinical-section {
+  min-width: 0; /* a fieldset is otherwise as wide as its widest dropdown */
+  margin: 0;
+  padding: 0.25rem 0 0.25rem 1rem;
+  border: 0;
+  border-left: 2px solid var(--brand-yellow);
+  animation: panel-in var(--transition-med);
+}
+
+.clinical-title {
+  margin-bottom: 0.6rem;
+  padding: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--brand-primary);
+}
+
+.clinical-grid {
+  margin-bottom: 0;
+}
+
+/* Each follow-up's Edit button, and the panel it opens inside the item. */
+.action-button.followup-edit-button {
+  margin-top: 0.75rem;
+}
+
+.followup-editor {
+  margin-top: 0.75rem;
+  padding: 1rem;
+  background: var(--surface-card);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-button);
+  animation: panel-in var(--transition-med);
+}
+
+.followup-editor .form-grid {
+  margin-bottom: 0.5rem;
+}
+
 /* Add a follow-up: a white card at the foot of the history. */
 .followup-form {
   margin-top: 1.5rem;

@@ -98,7 +98,7 @@
             <h3 class="followup-form-title">Add a follow-up</h3>
             <p class="form-hint">
               To plan a contact, pick its date and type. If you have already spoken to them, also
-              choose how the contact went.
+              choose how the contact went and record what you observed.
             </p>
             <div class="form-grid">
               <div class="form-field">
@@ -119,6 +119,9 @@
                 <label for="new-contact-method">Contact method (optional)</label>
                 <select id="new-contact-method" class="input"></select>
               </div>
+              <!-- patient.js puts the clinical observations here (makeClinicalSection).
+                   They show once Reached or Partly reached is chosen above. -->
+              <div class="form-field-wide" id="new-clinical-slot"></div>
               <div class="form-field form-field-wide">
                 <label for="new-notes">Notes (optional)</label>
                 <textarea id="new-notes" class="input" rows="3" maxlength="2000"></textarea>
