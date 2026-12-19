@@ -52,10 +52,11 @@ Built so far:
 - The dashboard page: five tiles (active patients, due in the next 7 days,
   recently due (1 to 7 days late), more than 7 days late, 30-day contact
   success rate) and a table of patients needing contact, most urgent first.
-  The table lists every late follow-up, more than 7 days late (red
-  **Overdue** or dark red **Critical** badge) and 1 to 7 days late (amber
-  **Recently due** badge), then every follow-up due in the next 7 days (blue
-  **Due soon** badge), so a call can be logged before it is late.
+  The table lists every late follow-up, more than 7 days late (Warm Coral
+  **Overdue** or Critical Red **Critical** badge) and 1 to 7 days late
+  (Sunshine **Recently due** badge), then every follow-up due in the next 7
+  days (Deep Atlantic outlined **Due soon** badge), so a call can be logged
+  before it is late.
 - Continuous integration (CI): GitHub runs the tests, the linter and the
   formatting check on every push and every pull request.
 - Access control: Google sign-in on the dashboard, and an allow list of staff
@@ -107,12 +108,16 @@ The full V1 plan is in the
 - `index.html` and `app.js` are the dashboard page, and `patient.html` and
   `patient.js` are the patient record page. Both pages use `style.css` and
   `shared.js` (sign-in, talking to the backend, messages and date
-  formatting). GitHub Pages serves them from the root of the `main` branch.
+  formatting). The brand colours, fonts, shadows and motion are set once as
+  variables at the top of `style.css`. GitHub Pages serves them from the root of the `main` branch.
   The web app address, the clinic name and the Google sign-in client ID are
   set at the top of `shared.js`.
 - `/backend/` holds the Apps Script code, the offline tests (including
   `backend/tests/page.test.js` and `backend/tests/patient-page.test.js`,
   which test the pages' own logic) and the step-by-step deployment guide.
+- `/fonts/` holds the brand font files (Archivo and Public Sans) and their
+  licences. The pages load them from here, not from Google Fonts. See
+  "Third-party fonts" below.
 - `/.github/workflows/test.yml` is the CI workflow.
 - `package.json` pins the developer tools (ESLint and Prettier) and lists the
   commands below. `eslint.config.js` holds the ESLint settings.
@@ -184,6 +189,25 @@ any real data goes in, patient consent, an audit log of every access, two-step
 sign-in for every user, and a separate spreadsheet per clinic. Section 5 of the
 [V1 build spec](https://claude.ai/artifact/Fm5Bq1CFFaVpWYRzLkySze) lists the
 full requirements.
+
+## Third-party fonts
+
+The pages use two fonts, stored in `/fonts/` and served from this site so no
+visitor's details go to a font company. Both are licensed under the SIL Open
+Font License, Version 1.1, which allows using, copying and sharing them,
+including in a product that is sold, as long as the licence and copyright
+notice stay with the font files and the fonts are not sold on their own.
+
+- **Archivo**: Copyright 2020 The Archivo Project Authors
+  (https://github.com/Omnibus-Type/Archivo). Licence:
+  [fonts/OFL-Archivo.txt](fonts/OFL-Archivo.txt).
+- **Public Sans**: Copyright 2015 The Public Sans Project Authors
+  (https://github.com/uswds/public-sans). Licence:
+  [fonts/OFL-PublicSans.txt](fonts/OFL-PublicSans.txt).
+
+The `.woff2` files are the "latin" and "latin-ext" files Google Fonts serves
+for these families (variable fonts, every weight in one file), downloaded on
+19 December 2026. The licence text is at https://openfontlicense.org.
 
 ## Ownership
 

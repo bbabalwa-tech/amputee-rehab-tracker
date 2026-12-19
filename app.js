@@ -7,10 +7,10 @@
  * the dashboard numbers and lists. The page fills in the five tiles and the
  * "Patients needing contact" table. The table lists every follow-up that is
  * late, then every follow-up due in the next 7 days:
- *   more than 7 days late   badge "Overdue" (red) or "Critical" (dark red, more than
- *                           21 days late, with a small "i" that explains why)
- *   1 to 7 days late        badge "Recently due" (amber)
- *   due today to 7 days on  badge "Due soon" (blue)
+ *   more than 7 days late   badge "Overdue" (Warm Coral) or "Critical" (Critical Red,
+ *                           more than 21 days late, with a small "i" that explains why)
+ *   1 to 7 days late        badge "Recently due" (Sunshine)
+ *   due today to 7 days on  badge "Due soon" (Deep Atlantic outline)
  * The due soon rows are there so a call can be logged on or before its date,
  * which is what lets a clinic aim for no late calls at all.
  *
@@ -56,8 +56,8 @@
 // ---------------------------------------------------------------------------
 // 1. Settings for this page
 // ---------------------------------------------------------------------------
-// Success rate colours, in percent: 80 and up is neutral, 60 to 79 amber,
-// below 60 red.
+// Success rate colours, in percent: 80 and up is Eucalyptus (success), 60 to
+// 79 Sunshine (amber), below 60 Critical Red (red).
 const SUCCESS_RATE_GOOD_FROM = 80;
 const SUCCESS_RATE_FAIR_FROM = 60;
 
@@ -100,10 +100,10 @@ const CALL_ANSWERS = [
 // The label and colour for each status in the table. The class names match
 // the .badge-... rules in style.css.
 const STATUS_BADGES = {
-  critical: { label: "Critical", className: "badge-critical" }, // dark red, more than 21 days late
-  overdue: { label: "Overdue", className: "badge-overdue" }, // red, 8 to 21 days late
-  recently_due: { label: "Recently due", className: "badge-recently-due" }, // amber, 1 to 7 days late
-  due_soon: { label: "Due soon", className: "badge-due-soon" }, // calm blue, due today to 7 days ahead
+  critical: { label: "Critical", className: "badge-critical" }, // Critical Red, more than 21 days late
+  overdue: { label: "Overdue", className: "badge-overdue" }, // Warm Coral, 8 to 21 days late
+  recently_due: { label: "Recently due", className: "badge-recently-due" }, // Sunshine, 1 to 7 days late
+  due_soon: { label: "Due soon", className: "badge-due-soon" }, // Deep Atlantic outline, due today to 7 days ahead
 };
 
 // The last dashboard answer from the server, used by the detail panel and the
@@ -192,7 +192,7 @@ function renderDashboard(data) {
   const rate = data.contact_success_rate_30d;
   setText("success-rate", rate === null ? "No data" : rate + "%");
   const rateTile = document.getElementById("success-rate-tile");
-  rateTile.classList.remove("tone-neutral", "tone-amber", "tone-red");
+  rateTile.classList.remove("tone-neutral", "tone-success", "tone-amber", "tone-red");
   rateTile.classList.add("tone-" + successRateTone(rate));
 
   const rows = contactTableRows(data);
@@ -867,7 +867,7 @@ function makePatientLink(row) {
 
 /**
  * A coloured label for a table row's status, for example "Recently due" in
- * amber. A Critical badge comes with an info tip saying what critical means.
+ * Sunshine. A Critical badge comes with an info tip saying what critical means.
  */
 function makeStatusBadge(status) {
   const badge = document.createElement("span");
@@ -889,9 +889,14 @@ function countOrNoData(count) {
   return typeof count === "number" ? count : "No data";
 }
 
-/** "neutral", "amber" or "red" for the success rate tile. No data is neutral. */
+/**
+ * "success", "amber" or "red" for the success rate tile, the end of its
+ * tone-... class in style.css. No data yet is "neutral" (Deep Atlantic): no
+ * colour that reads as good or bad.
+ */
 function successRateTone(rate) {
-  if (rate === null || rate >= SUCCESS_RATE_GOOD_FROM) return "neutral";
+  if (rate === null) return "neutral";
+  if (rate >= SUCCESS_RATE_GOOD_FROM) return "success";
   if (rate >= SUCCESS_RATE_FAIR_FROM) return "amber";
   return "red";
 }
