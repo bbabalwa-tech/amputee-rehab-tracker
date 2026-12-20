@@ -21,7 +21,7 @@ Eastern Cape public prosthetic centres between 28 July and 22 August 2025.
 was damaged. Together these two causes accounted for 74% of abandonment
 (combined from Table 2 of the paper).
 
-The same survey identified 39 unused prostheses and 190 potentially reusable
+The same survey recovered 39 unused prostheses and 190 potentially reusable
 components across just three centres, devices that could re-enter service if
 there was a working tracking system.
 
@@ -34,6 +34,14 @@ fitting (the Week 2, Week 6 and Month 3 intervals used here reflect common
 clinical practice, not a schedule prescribed by the study), captures socket
 fit, device use, pain, skin damage and action needed on each contact, and
 flags any patient who has gone quiet so they don't fall through the cracks.
+
+South Africa has no provincial or national register of amputees or the
+prostheses they were given. Visagie, Ned and colleagues (African Journal of
+Disability, Vol 14, 2025) name this gap directly: "an additional barrier is the
+lack of provincial and national databases with information on the number of
+people with amputations, prostheses issued and components used." Source:
+"[Health systems solutions to prosthetic service delivery obstacles in a low-resource setting](https://doi.org/10.4102/ajod.v14i0.1837)",
+African Journal of Disability.
 
 Related evidence of system-level device accountability failure. On 29 May
 2025, The Herald (Eastern Cape) reported that more than R300,000 in suspected
