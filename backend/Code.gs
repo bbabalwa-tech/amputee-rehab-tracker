@@ -11,7 +11,7 @@
  *
  * What is in this file:
  *   CONFIG                  settings for one client (which Sheet, which tabs, sign-in)
- *   addPatient()            checks and saves one new patient, then writes an audit entry
+ *   addPatient()            checks and saves one new patient (status active), then writes an audit entry
  *   addFollowup()           checks and saves one follow-up (a scheduled or logged contact)
  *   getPatient()            reads one patient and their whole follow-up history
  *   updatePatient()         checks and saves changes to one patient's details
@@ -108,6 +108,12 @@ const DASHBOARD = {
 
 // Fields the client must send. Everything else is optional for now.
 const REQUIRED_FIELDS = ["full_name", "primary_phone"];
+
+// The status addPatient gives a new patient when the caller sends none (the
+// Add patient page never does). Only an "active" patient is counted on the
+// dashboard and gets the five standard follow-ups from scheduleFollowups(),
+// so a blank status would make a new patient invisible to both.
+const NEW_PATIENT_STATUS = "active";
 
 // Fields the server always fills itself. If the caller sends values for these,
 // they are thrown away, so nobody can fake an id, a date or an author.
@@ -466,6 +472,19 @@ const SHEETS_EPOCH_OFFSET_DAYS = 25569;
 /**
  * Saves one new patient to the Patients tab and records it in the Audit Log.
  *
+ * The rules:
+ *  - full_name and primary_phone are required.
+ *  - patient_id, created_at, updated_at and created_by are filled in by the
+ *    server. Values the caller sends for them are thrown away, so nobody can
+ *    fake an id, a date or an author.
+ *  - status starts as "active" when the caller sends none (NEW_PATIENT_STATUS).
+ *  - Every other field must be a column on the Patients tab. A field that is
+ *    not (a typo such as next_of_kin for next_of_kin_name) is refused, so a
+ *    value can never be dropped without anyone noticing.
+ *  - A field sent empty is left out, so its cell stays empty.
+ *  - Values are tidied and checked the same way as in updatePatient
+ *    (tidyPatientValue_, checkPatientValues_, checkSecondSide_).
+ *
  * @param {Object} patientData  Keys are Patients tab column names, for example
  *                              { full_name: "...", primary_phone: "..." }.
  * @param {string} actorEmail   Who is adding the patient: the signed-in staff
@@ -489,41 +508,58 @@ function addPatient(patientData, actorEmail) {
       return { ok: false, error: "Missing required field(s): " + missing.join(", ") + "." };
     }
 
-    // Step 3: copy the caller's fields, then set the server-filled ones.
-    const now = new Date().toISOString(); // e.g. 2026-12-17T14:05:09.123Z (UTC time)
-    // The web app runs as the owner, so Session would always give the
-    // owner's email. The signed-in person's email comes in as actorEmail.
-    const userEmail = actorEmail || Session.getEffectiveUser().getEmail();
-    const patientId = Utilities.getUuid();
-
+    // Step 3: copy the caller's fields, tidied, leaving out the server-filled
+    // ones and any field sent empty.
     const record = {};
-    Object.keys(patientData).forEach(function (key) {
-      if (SERVER_FILLED_FIELDS.indexOf(key) === -1) {
-        record[key] = patientData[key];
-      }
+    const fields = Object.keys(patientData).filter(function (key) {
+      return SERVER_FILLED_FIELDS.indexOf(key) === -1;
     });
+    for (let i = 0; i < fields.length; i++) {
+      const tidied = tidyPatientValue_(fields[i], patientData[fields[i]]);
+      if (tidied.error) return { ok: false, error: tidied.error };
+      if (tidied.value !== "") record[fields[i]] = tidied.value;
+    }
 
     // Step 3b: dropdown values, dates and the distance must be valid.
     const valueProblem =
       checkPatientValues_(record) || checkSecondSide_(record, cleanText_(record.amputation_side));
     if (valueProblem) return { ok: false, error: valueProblem };
 
+    // Step 4: open the client's spreadsheet. Every field must be a column on
+    // the Patients tab (checked before anything is written).
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const patientsSheet = getTab_(spreadsheet, CONFIG.PATIENTS_TAB);
+    const auditSheet = getTab_(spreadsheet, CONFIG.AUDIT_TAB);
+    const headers = getHeaders_(patientsSheet);
+    const unknown = Object.keys(record).filter(function (field) {
+      return headers.indexOf(field) === -1;
+    });
+    if (unknown.length > 0) {
+      return {
+        ok: false,
+        error: "Not a column on the Patients tab: " + unknown.join(", ") + ".",
+      };
+    }
+
+    // Step 5: the server-filled fields, and the starting status.
+    const now = new Date().toISOString(); // e.g. 2026-12-17T14:05:09.123Z (UTC time)
+    // The web app runs as the owner, so Session would always give the
+    // owner's email. The signed-in person's email comes in as actorEmail.
+    const userEmail = actorEmail || Session.getEffectiveUser().getEmail();
+    const patientId = Utilities.getUuid();
+    if (isBlank_(record.status)) record.status = NEW_PATIENT_STATUS;
     record.patient_id = patientId;
     record.created_at = now;
     record.updated_at = now;
     record.created_by = userEmail;
 
-    // Step 4: open the client's spreadsheet and both tabs.
-    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
-    const patientsSheet = getTab_(spreadsheet, CONFIG.PATIENTS_TAB);
-    const auditSheet = getTab_(spreadsheet, CONFIG.AUDIT_TAB);
-
-    // Step 5: write the patient row, then the audit row.
+    // Step 6: write the patient row, then the audit row. The audit row names
+    // who added the patient, never their details.
     appendByHeaders_(patientsSheet, record);
     appendByHeaders_(auditSheet, {
       timestamp: now,
       user_email: userEmail,
-      action: "create",
+      action: "create_patient",
       patient_id: patientId,
       tab_affected: CONFIG.PATIENTS_TAB,
       details: "addPatient (" + CONFIG.TENANT_NAME + ")",
@@ -535,6 +571,25 @@ function addPatient(patientData, actorEmail) {
     // comes back as a normal error result instead of crashing the caller.
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
+}
+
+/**
+ * Tidies one value sent for a Patients field, the same way for addPatient
+ * and updatePatient. Returns { value } or { error }.
+ *  - Anything that is not text or a number (a list, an object) is refused.
+ *  - An empty value (nothing, or only spaces) becomes "".
+ *  - The distance keeps its number. Every other number becomes text, so a
+ *    phone number sent as a number keeps its digits as text (the leading 0
+ *    is the caller's to send).
+ *  - Text is trimmed.
+ */
+function tidyPatientValue_(field, value) {
+  if (value !== null && value !== undefined && typeof value === "object") {
+    return { error: field + " must be text or a number." };
+  }
+  if (isBlank_(value)) return { value: "" };
+  if (field === PATIENT_DISTANCE_FIELD) return { value: value };
+  return { value: String(value).trim() };
 }
 
 // ---------------------------------------------------------------------------
@@ -902,24 +957,13 @@ function updatePatient(patientId, changes, actorEmail) {
       };
     }
 
-    // Step 4: tidy the new values. Text is trimmed. Anything that is not text
-    // or a number is refused. Numbers are turned into text, except for the
-    // distance, so a phone number sent as a number still keeps its digits as
-    // text (the leading 0 is the caller's to send).
+    // Step 4: tidy the new values (see tidyPatientValue_). An empty value
+    // stays in, as "", because here it means "empty this cell".
     const record = {};
     for (let i = 0; i < fields.length; i++) {
-      const field = fields[i];
-      const value = changes[field];
-      if (value !== null && value !== undefined && typeof value === "object") {
-        return { ok: false, error: field + " must be text or a number." };
-      }
-      if (isBlank_(value)) {
-        record[field] = "";
-      } else if (field === PATIENT_DISTANCE_FIELD) {
-        record[field] = value;
-      } else {
-        record[field] = String(value).trim();
-      }
+      const tidied = tidyPatientValue_(fields[i], changes[fields[i]]);
+      if (tidied.error) return { ok: false, error: tidied.error };
+      record[fields[i]] = tidied.value;
     }
 
     // Step 5: required fields stay filled, and every value must be allowed.
