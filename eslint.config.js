@@ -9,7 +9,8 @@
  * Which code runs where, and so which built-in names ("globals") it may use:
  *   backend/Code.gs       Google's Apps Script servers: only the Apps Script services
  *   shared.js             a web browser, plus Google's sign-in library
- *   app.js, patient.js    a web browser, plus the functions shared.js defines
+ *   app.js, patient.js,
+ *   new-patient.js        a web browser, plus the functions shared.js defines
  *   insights.js           the same, plus Chart (from vendor/chartjs/)
  *   vendor/               not checked: third-party code kept exactly as published
  *   backend/tests/, and
@@ -37,8 +38,9 @@ const APPS_SCRIPT_GLOBALS = {
 };
 
 // The names shared.js defines for the page scripts that load after it
-// (app.js, patient.js and insights.js). Every page loads shared.js first;
-// see the <script> tags in index.html, patient.html and insights.html.
+// (app.js, patient.js, insights.js and new-patient.js). Every page loads
+// shared.js first; see the <script> tags in index.html, patient.html,
+// insights.html and new-patient.html.
 const SHARED_GLOBALS = Object.fromEntries(
   [
     "startPage",
@@ -71,6 +73,13 @@ const SHARED_GLOBALS = Object.fromEntries(
     "makeDateField",
     "isoToDayMonthYear",
     "parseDayMonthYear",
+    "AMPUTATION_LEVELS",
+    "BILATERAL",
+    "NOT_RECORDED",
+    "PATIENT_CHOICES",
+    "sameText",
+    "fillSelect",
+    "signedInEmailFromToken",
   ].map((name) => [name, "readonly"])
 );
 
@@ -125,10 +134,10 @@ module.exports = [
     },
   },
 
-  // app.js (the dashboard) and patient.js (the patient record page) run in
-  // the browser after shared.js.
+  // app.js (the dashboard), patient.js (the patient record page) and
+  // new-patient.js (the Add patient page) run in the browser after shared.js.
   {
-    files: ["app.js", "patient.js"],
+    files: ["app.js", "patient.js", "new-patient.js"],
     languageOptions: {
       globals: {
         ...globals.browser,

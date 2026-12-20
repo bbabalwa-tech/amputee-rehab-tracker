@@ -1,6 +1,7 @@
 /*
- * Amputee Rehab Tracker: styles for the dashboard (index.html) and the
- * patient record page (patient.html)
+ * Amputee Rehab Tracker: styles for every page: the dashboard (index.html),
+ * the patient record (patient.html), Insights (insights.html) and Add
+ * patient (new-patient.html)
  *
  * Plain CSS, no framework. The brand system (colours, fonts, corner radius,
  * shadows and motion) is set once as variables in :root below, so the look
@@ -253,6 +254,8 @@ h4 {
 
 .header-nav {
   display: flex;
+  flex-wrap: wrap; /* on a narrow phone, Add patient moves to its own line */
+  align-items: center;
   gap: 0.25rem;
 }
 
@@ -280,6 +283,52 @@ h4 {
 .header-nav-link[aria-current="page"] {
   color: var(--text-inverse);
   box-shadow: inset 0 -3px 0 var(--brand-yellow);
+}
+
+/* "Add patient" (Session 14.5) is an action, not a place, so it is a solid
+   button rather than a text link. It is Deep Atlantic with white text like
+   every primary button, but the header is Deep Atlantic too, so a 2px
+   Sunshine border is what makes it read as a button (Sunshine on Deep
+   Atlantic is 5.45 to 1; WCAG asks 3 to 1 for a button's edge). It sits a
+   little apart from the two page links. On the Add patient page itself it
+   fills with Sunshine, the same colour as the other links' "you are here"
+   underline. */
+.header-nav-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.75rem;
+  margin-left: 0.5rem;
+  padding: 0 0.9rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--text-inverse);
+  text-decoration: none;
+  background: var(--brand-primary);
+  border: 2px solid var(--brand-yellow);
+  border-radius: var(--radius-button);
+  transition:
+    background-color var(--transition-fast),
+    transform var(--transition-med),
+    box-shadow var(--transition-med);
+}
+
+.header-nav-action:hover {
+  background: var(--brand-primary-hover);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  transform: translateY(-1px);
+}
+
+/* Graphite on Sunshine is 6.73 to 1. */
+.header-nav-action[aria-current="page"] {
+  color: var(--text-primary);
+  background: var(--brand-yellow);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header-nav-action:hover {
+    transform: none;
+  }
 }
 
 .tenant {
@@ -2445,4 +2494,80 @@ textarea.input {
    above would otherwise show it. */
 [hidden] {
   display: none !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Add patient page (Session 14.5)                                     */
+/* ------------------------------------------------------------------ */
+/* The line under the page title. Muted text straight on Warm Porcelain
+   uses the deeper grey (5.25 to 1). */
+.page-lead {
+  max-width: 44rem;
+  margin: -0.75rem 0 1.5rem;
+  color: var(--text-muted-on-main);
+}
+
+/* The form is one card (the .details-card look) holding the four sections
+   with a little air between them. A Deep Atlantic line along the top marks
+   it as somewhere to type, where the patient's summary card has Coral. */
+.new-patient-form {
+  border-top: 3px solid var(--brand-primary);
+}
+
+.form-section + .form-section {
+  margin-top: 1.75rem;
+}
+
+.form-section .detail-group-title {
+  margin-bottom: 1rem;
+}
+
+/* The star after a required field's label. Critical Red text is 5.15 to 1
+   on white. */
+.required-mark {
+  font-weight: 700;
+  color: var(--tone-critical);
+}
+
+/* A short line of help under a label (for example under Consent document). */
+.field-hint {
+  margin: -0.15rem 0 0.35rem;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+/* What went wrong when Save was pressed. It is always on the page, so a
+   screen reader notices when it fills (see new-patient.html); when empty it
+   takes no room. A Critical Red bar on the left, on a soft tint (the red
+   text is 4.59 to 1 on the tint). */
+.form-error-summary:not(:empty) {
+  margin-bottom: 1.25rem;
+  padding: 0.75rem 1rem;
+  font-weight: 600;
+  color: var(--tone-critical);
+  background: rgba(184, 74, 58, 0.08); /* Critical Red at 8% strength */
+  border-left: 4px solid var(--tone-critical);
+  border-radius: var(--radius-button);
+  animation: panel-in var(--transition-med);
+}
+
+/* Save and Cancel, at the bottom of the card. On a phone each takes the
+   full width, Save first, so it is easy to reach with a thumb. */
+.form-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 1.75rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border-soft);
+}
+
+@media (min-width: 40rem) {
+  .form-actions {
+    flex-direction: row;
+  }
+
+  .form-actions .action-button {
+    min-width: 9rem;
+  }
 }

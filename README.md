@@ -157,6 +157,14 @@ Built so far:
   custom range. Pressing any bar or point lists the patients behind it, and
   each chart can be copied as a picture for team meetings. The backend sends
   counts only and logs every view in the Audit Log. 238 offline tests in all.
+- The Add patient page (Session 14.5): an **Add patient** button in every
+  page's header opens a form, grouped like the patient record (Personal,
+  Care, Amputation and fitting, Consent), where only full name and primary
+  phone are required. Second side level shows only for a Bilateral patient
+  and the consent date only once consent is Yes. Saving opens the new
+  patient's record. The backend now starts a new patient as active, refuses
+  a field that is not a Patients column, and logs `create_patient` in the
+  Audit Log. 260 offline tests in all.
 
 The full V1 plan is in the
 [V1 build spec](https://claude.ai/artifact/Fm5Bq1CFFaVpWYRzLkySze).
@@ -164,16 +172,17 @@ The full V1 plan is in the
 ## Repository layout
 
 - `index.html` and `app.js` are the dashboard page, `patient.html` and
-  `patient.js` are the patient record page, and `insights.html` and
-  `insights.js` are the Insights page. All three use `style.css` and
+  `patient.js` are the patient record page, `insights.html` and
+  `insights.js` are the Insights page, and `new-patient.html` and
+  `new-patient.js` are the Add patient page. All four use `style.css` and
   `shared.js` (sign-in, talking to the backend, messages, dd/mm/yyyy date
-  boxes and date formatting). The brand colours, fonts, shadows and motion are set once as
+  boxes, the patient dropdown values and date formatting). The brand colours, fonts, shadows and motion are set once as
   variables at the top of `style.css`. GitHub Pages serves them from the root of the `main` branch.
   The web app address, the clinic name and the Google sign-in client ID are
   set at the top of `shared.js`.
 - `/backend/` holds the Apps Script code, the offline tests (including
-  `backend/tests/page.test.js` and `backend/tests/patient-page.test.js`,
-  which test the pages' own logic) and the step-by-step deployment guide.
+  `backend/tests/page.test.js`, `backend/tests/patient-page.test.js` and
+  `backend/tests/new-patient-page.test.js`, which test the pages' own logic) and the step-by-step deployment guide.
 - `/vendor/chartjs/` holds Chart.js, the chart library the Insights page
   uses, served from this site. See "Third-party libraries" below.
 - `/fonts/` holds the brand font files (Archivo and Public Sans) and their
