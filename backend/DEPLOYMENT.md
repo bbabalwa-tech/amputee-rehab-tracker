@@ -1193,6 +1193,112 @@ patient page is refused, so do these steps in one sitting.
 - **The patient page says "Unknown action" when saving a device**: the
   page was merged before the v11 deploy. Do steps 3 and 4 above.
 
+## Session 14: the Insights page (v12)
+
+This change adds two read-only actions for the new Insights page
+(`insights.html`), for the clinic coordinator:
+
+- **`getInsights`** answers with the numbers behind every chart: patient
+  mix (amputation levels and causes of active patients, and how many have
+  no side, level or cause recorded), device inventory (devices in the
+  field by type, all devices by status, and why devices left service) and
+  three weekly timelines (contact success rate, overdue and critical
+  follow-ups, follow-ups scheduled against completed). The answer holds
+  **counts only**, never a name or a phone number.
+- **`getInsightsDrilldown`** answers with the patients behind one bar or
+  point, when a coordinator presses it. This one does hold names and phone
+  numbers.
+
+Each writes its own Audit Log row **before** it answers (`view_insights`
+or `view_insights_drilldown`), naming who looked, the date range and how
+many rows were counted or listed. If the Audit Log can't be written, no
+numbers are sent.
+
+`appsscript.json` did not change, so Google asks for no new permission.
+Nothing is written to the Patients, Followups or Devices tabs, and there
+is no one-off function to run.
+
+### What the two new actions accept
+
+| `action`               | Other fields in the body | Answer when it works                                                              |
+| ---------------------- | ------------------------ | --------------------------------------------------------------------------------- |
+| `getInsights`          | `options` (optional)     | `ok: true`, `date_range`, `patient_mix`, `device_inventory`, `operational_health` |
+| `getInsightsDrilldown` | `options` and `segment`  | `ok: true`, `title`, `kind` and the `rows` behind that number                     |
+
+- **`options`** may hold only `preset`, `start_date` and `end_date`. Any
+  other key is refused. `preset` is `last_30_days`, `last_90_days` (the
+  default), `last_12_months`, `all_time` or `custom`. A custom range needs
+  `start_date` and `end_date` as `YYYY-MM-DD`, with the end no later than
+  today and the range no longer than ten years.
+- **`segment`** may hold only `chart`, `key` and `series`. `chart` is one
+  of `amputation_level`, `amputation_cause`, `not_recorded`,
+  `device_type`, `device_status`, `abandonment_reason`, `contact_success`,
+  `overdue` or `followup_volume`. `key` is the bar's label as
+  `getInsights` sent it (for the weekly charts, the `week_start`).
+  `series` is needed for `overdue` (`overdue` or `critical`) and
+  `followup_volume` (`scheduled` or `completed`), and refused for the
+  others.
+
+### Deploy order: backend, then the page
+
+There are two pull requests. Merge the **backend** one first and the
+**Insights page** one second, then do one deploy (v12) for both.
+
+1. Open a private window (**Ctrl+Shift+N**) and sign in to
+   https://script.google.com as blossworkflows@gmail.com only. Open the
+   Apps Script project **Amputee Rehab Tracker Backend**.
+2. On GitHub, when the backend pull request's **tests** and **lint** checks
+   are green, click **Merge pull request**.
+3. When the Insights page pull request's checks are green, click **Merge
+   pull request** on it too.
+4. In the same private window, open the repo's `backend/Code.gs` on
+   GitHub (the **Code** tab, folder `backend`, file `Code.gs`, not anything
+   under `backend/tests/`), click the copy icon next to **Raw**. In the
+   Apps Script editor click `Code.gs` in the left list, press **Ctrl+A**,
+   **Ctrl+V**, then **Ctrl+S**.
+5. Click **Deploy**, then **Manage deployments**, select the deployment,
+   click the pencil (**Edit**), choose **New version**, type
+   `v12 insights page`, and click **Deploy**. The URL stays the same.
+6. In the editor's function menu choose `testGetInsightsData` and press
+   **Run**. The Execution log ends with `"ok": true`, a `"date_range"`
+   labelled `"Last 90 days"`, and `"rows_aggregated"` with your patient,
+   follow-up and device row counts. The **Audit Log** tab's newest row is
+   `view_insights` in your name.
+
+Between steps 3 and 5 (a few minutes) the Insights page shows "Unknown
+action". That is expected; it goes away once v12 is deployed.
+
+### Checking the page
+
+1. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a
+   private window, press **Ctrl+Shift+R** and sign in. The header has a
+   new **Insights** link. Click it.
+2. The page opens on **Last 90 days**. Three cards show: **Patient mix**,
+   **Device inventory** and **Operational health**. Under Patient mix, an
+   amber-edged **Data quality** line says how many patients have no side,
+   level or cause recorded (after the Session 13 migration, most DEMO
+   patients have no side yet).
+3. The Devices tab is empty until devices are added on patient pages, so
+   the three device charts say there are no devices yet. Add one or two
+   on patient pages, then press **Refresh** on the Insights page.
+4. Press a bar, for example **Transtibial (below knee)**. A panel opens
+   listing those patients, each name a link to their record. The Audit
+   Log's newest row is `view_insights_drilldown`.
+5. Change the range to **Custom range**, pick two dates in the date
+   pickers and press **Show**. The weekly charts redraw for those weeks.
+6. Press **Copy chart as PNG** on any chart and paste into a chat or
+   document: the chart arrives as a picture.
+7. On a phone (or with the browser window made narrow), the charts stack
+   one under the other and nothing runs off the screen.
+
+### If something goes wrong
+
+- **"Unknown action" on the Insights page**: v12 is not deployed yet. Do
+  steps 4 and 5 above.
+- **"The server reported a problem: Tab "Audit Log" was not found"**: the
+  Audit Log tab was renamed. Put its name back to `Audit Log`. Nothing is
+  shown until the read can be logged.
+
 ## Adding and removing staff
 
 The **Staff** tab in the clinic's Sheet is the list of everyone who may use
