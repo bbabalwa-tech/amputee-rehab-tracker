@@ -36,7 +36,7 @@ fit, device use, pain, skin damage and action needed on each contact, and
 flags any patient who has gone quiet so they don't fall through the cracks.
 
 South Africa has no provincial or national register of amputees or the
-prostheses they were given. Visagie, Ned and colleagues (African Journal of
+prostheses they were given. Visagie and colleagues (African Journal of
 Disability, Vol 14, 2025) name this gap directly: "an additional barrier is the
 lack of provincial and national databases with information on the number of
 people with amputations, prostheses issued and components used." Source:
