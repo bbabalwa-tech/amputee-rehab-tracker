@@ -155,7 +155,8 @@ tab.
     `{"ok":true,"patient_id":"..."}`.
 11. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**. The **Patients** tab
     has a new row for "TEST Fake Patient" and the **Audit Log** tab has a
-    matching `create` row with the same patient_id.
+    matching `create_patient` row with the same patient_id (rows written
+    before v13 say `create`).
 12. In the function menu, choose `setupStaffTab` and click **Run**. It creates
     the **Staff** tab and adds the owner as an active admin. Then follow
     "Turning on sign-in" below from Part A.
@@ -1298,6 +1299,67 @@ action". That is expected; it goes away once v12 is deployed.
 - **"The server reported a problem: Tab "Audit Log" was not found"**: the
   Audit Log tab was renamed. Put its name back to `Audit Log`. Nothing is
   shown until the read can be logged.
+
+## Session 14.5: addPatient ready for the Add patient page (v13)
+
+The new **Add patient** page (`new-patient.html`) is the first page that
+sends `addPatient`. Before it could, `addPatient` needed three changes:
+
+- **A new patient starts as `active`.** Before, a patient added without a
+  `status` had a blank status, so the dashboard did not count them and the
+  daily scheduling run skipped them ("no status"). Now `addPatient` sets
+  `status` to `active` when none is sent. A status that is sent (for
+  example by `testAddPatient`) is kept, and still checked against the
+  dropdown list.
+- **A field that is not a Patients column is refused.** Before, a field
+  with a misspelt name (for example `next_of_kin` instead of
+  `next_of_kin_name`) was dropped without a word and the patient was saved
+  without it. Now the whole request is refused with "Not a column on the
+  Patients tab: next_of_kin." and nothing is written. `updatePatient` has
+  worked this way since Session 9.
+- **The Audit Log row is `create_patient`**, to match `create_followup`,
+  `create_device` and `update_patient`. Rows written before v13 still say
+  `create`; nothing reads that word, so the two can sit side by side.
+
+Values are also tidied the same way as in `updatePatient`: text is
+trimmed, a list or object is refused, and a field sent empty is left out.
+
+`appsscript.json` did not change, so Google asks for no new permission.
+There is no one-off function to run and no change to the Sheet.
+
+### Deploy order: backend first, then the page
+
+1. Open a private window (**Ctrl+Shift+N**) and sign in to
+   https://script.google.com as blossworkflows@gmail.com only. Open the
+   Apps Script project **Amputee Rehab Tracker Backend**.
+2. On GitHub, when the backend pull request's **tests** and **lint** checks
+   are green, click **Merge pull request**.
+3. In the same private window, open the repo's `backend/Code.gs` on
+   GitHub (the **Code** tab, folder `backend`, file `Code.gs`, not anything
+   under `backend/tests/`), click the copy icon next to **Raw**. In the
+   Apps Script editor click `Code.gs` in the left list, press **Ctrl+A**,
+   **Ctrl+V**, then **Ctrl+S**.
+4. Click **Deploy**, then **Manage deployments**, select the deployment,
+   click the pencil (**Edit**), choose **New version**, type
+   `v13 add patient`, and click **Deploy**. The URL stays the same.
+5. Only now merge the **Add patient page** pull request. If the page goes
+   live before v13, a patient added from it is saved with a blank status
+   and the Audit Log row says `create`.
+
+### Checking it
+
+1. In the editor's function menu choose `testAddPatient` and press
+   **Run**. The Execution log ends with `{"ok":true,"patient_id":"..."}`.
+2. On the **Patients** tab the newest row is "TEST Fake Patient" with
+   status `active` and `created_by` your email. On the **Audit Log** tab the
+   newest row is `create_patient` with the same patient_id.
+
+### If something goes wrong
+
+- **"Not a column on the Patients tab: ..."** when the Add patient page
+  saves: a header on the Patients tab was renamed in the Sheet. Put it back
+  to the name the message gives (the page sends the column names listed
+  for Tab 1 in the V1 build spec).
 
 ## Adding and removing staff
 

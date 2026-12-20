@@ -267,7 +267,7 @@ test("active staff member: adding a patient records them, not the owner", () => 
   assert.equal(patientRow[4], "'nurse@clinic.org"); // created_by, the fake value was dropped
   const auditRow = code.tabs["Audit Log"].rows[1];
   assert.equal(auditRow[1], "'nurse@clinic.org");
-  assert.equal(auditRow[2], "'create");
+  assert.equal(auditRow[2], "'create_patient");
 });
 
 test("unknown action or bad JSON: bad_request, nothing written", () => {
