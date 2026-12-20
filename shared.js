@@ -82,7 +82,7 @@ const CRITICAL_EXPLANATION =
   "More than " +
   CRITICAL_AFTER_DAYS +
   " days past this scheduled check-in, with no successful contact logged for " +
-  "it. The Eastern Cape 2025 study found most prosthesis abandonment came from " +
+  "it. The Eastern Cape 2026 study found most prosthesis abandonment came from " +
   "poor socket fit and damaged parts, which regular contact can catch early.";
 
 // The line the error panel adds when a Google account is not allowed in.
