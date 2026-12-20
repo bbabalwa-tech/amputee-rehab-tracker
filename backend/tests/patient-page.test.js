@@ -1634,3 +1634,39 @@ test("patient page 49. a Replacement needed device stays on the card until its r
     [["d1", "Replacement needed"]]
   );
 });
+
+test("patient page 50. Consent signed on shows only while consent is Yes; Consent signed always keeps its Edit button", async () => {
+  // fakePatient() has consent Yes, so the date shows.
+  const t = patientPage();
+  assert.equal(t.field("consent_signed_date").hidden, false);
+  assert.match(t.field("consent_signed_date").textContent, /3 Sep 2026/);
+
+  // Yes to No: the date hides, Consent signed and its Edit button stay.
+  click(t.editButton("consent_signed"));
+  t.editorInput("consent_signed").value = "no";
+  click(t.field("consent_signed").querySelector(".editor-save"));
+  assert.deepEqual(t.sent[0].changes, { consent_signed: "no" });
+  await t.serverSays.ok({
+    changed_fields: ["consent_signed"],
+    patient: Object.assign(fakePatient(), { consent_signed: "no" }),
+  });
+  assert.equal(t.field("consent_signed_date").hidden, true);
+  assert.equal(t.field("consent_signed").hidden, false);
+  assert.ok(t.editButton("consent_signed"), "Consent signed keeps its Edit button");
+
+  // No back to Yes: the date shows again, ready to fill in or change.
+  click(t.editButton("consent_signed"));
+  t.editorInput("consent_signed").value = "yes";
+  click(t.field("consent_signed").querySelector(".editor-save"));
+  await t.serverSays.ok({
+    changed_fields: ["consent_signed"],
+    patient: Object.assign(fakePatient(), { consent_signed: "yes" }),
+  });
+  assert.equal(t.field("consent_signed_date").hidden, false);
+  assert.ok(t.editButton("consent_signed_date"), "the date can be edited once consent is Yes");
+
+  // Consent not recorded at all: the date is hidden too, as on the Add patient form.
+  const blank = patientPage({ patient: { consent_signed: "", consent_signed_date: "" } });
+  assert.equal(blank.field("consent_signed_date").hidden, true);
+  assert.ok(blank.editButton("consent_signed"));
+});

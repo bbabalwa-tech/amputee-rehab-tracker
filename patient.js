@@ -60,67 +60,14 @@
 // ---------------------------------------------------------------------------
 // 1. Settings and the list of fields
 // ---------------------------------------------------------------------------
-// The amputation levels, for the patient's three amputation fields and a
-// device's level. They MUST match AMPUTATION_LEVELS in backend/Code.gs.
-const AMPUTATION_LEVELS = [
-  "Transfemoral (above knee)",
-  "Through knee / Knee disarticulation",
-  "Transtibial (below knee)",
-  "Syme's / Ankle disarticulation",
-  "Hip disarticulation",
-  "Hemipelvectomy",
-  "Transradial (below elbow)",
-  "Transhumeral (above elbow)",
-  "Shoulder disarticulation",
-  "Other",
-  "Not recorded",
-];
-
-// The amputation side that has a second level (see second_side_level), and
-// the answer for "not known yet".
-const BILATERAL = "Bilateral";
-const NOT_RECORDED = "Not recorded";
-
-/** A dropdown list whose saved values are their labels: [[text, text], ...]. */
-function sameText(values) {
-  return values.map((value) => [value, value]);
-}
-
-// The dropdown values. They MUST match PATIENT_CHOICES, AMPUTATION_CHOICES and
-// FOLLOWUP_CHOICES in backend/Code.gs (which match the Sheet's own dropdowns):
-// the server refuses anything else. Each entry is [value saved in the Sheet,
-// label on screen].
+// Every dropdown on this page. The Patients tab's lists come from
+// PATIENT_CHOICES in shared.js (with AMPUTATION_LEVELS, BILATERAL and
+// NOT_RECORDED), because the Add patient page uses them too. The follow-up
+// lists below MUST match FOLLOWUP_CHOICES in backend/Code.gs (which match the
+// Sheet's own dropdowns): the server refuses anything else. Each entry is
+// [value saved in the Sheet, label on screen].
 const CHOICES = {
-  gender: [
-    ["female", "Female"],
-    ["male", "Male"],
-    ["other", "Other"],
-    ["prefer not to say", "Prefer not to say"],
-  ],
-  // The amputation fields (Session 13) save their label as the value, so
-  // each entry is the same text twice. See sameText() below.
-  amputation_side: sameText(["Left", "Right", "Bilateral", "Not recorded"]),
-  amputation_level: sameText(AMPUTATION_LEVELS),
-  second_side_level: sameText(AMPUTATION_LEVELS),
-  amputation_cause: [
-    ["diabetes", "Diabetes"],
-    ["trauma", "Trauma"],
-    ["vascular", "Vascular"],
-    ["congenital", "Congenital"],
-    ["infection", "Infection"],
-    ["cancer", "Cancer"],
-    ["other", "Other"],
-  ],
-  consent_signed: [
-    ["yes", "Yes"],
-    ["no", "No"],
-  ],
-  status: [
-    ["active", "Active"],
-    ["inactive", "Inactive"],
-    ["lost_to_follow_up", "Lost to follow-up"],
-    ["deceased", "Deceased"],
-  ],
+  ...PATIENT_CHOICES,
   followup_type: [
     ["week_2", "Week 2"],
     ["week_6", "Week 6"],
@@ -609,10 +556,14 @@ function renderAllFields() {
  * fields staff may change. container is the field's box (a .field div).
  */
 function renderField(container, field) {
-  // Second side level only means something for a Bilateral patient, and the
-  // value from before the split only when there was one.
+  // Second side level only means something for a Bilateral patient, the
+  // consent date only once consent is Yes (the same rule as the Add patient
+  // form), and the value from before the split only when there was one.
+  // Consent signed itself, with its Edit button, always shows, so a nurse
+  // can change No to Yes and then record the date.
   container.hidden =
     (field === "second_side_level" && !isBilateral()) ||
+    (field === "consent_signed_date" && !isConsentSigned()) ||
     (field === "amputation_level_legacy" && !patient[field]);
   const label = document.createElement("dt");
   label.className = "field-label";
@@ -636,6 +587,14 @@ function fieldLabel(field) {
   if (isBilateral() && field === "amputation_level") return "Amputation level (right side)";
   if (isBilateral() && field === "second_side_level") return "Second side level (left side)";
   return FIELDS[field].label;
+}
+
+/**
+ * True when the patient's consent is recorded as Yes. A date saved earlier
+ * stays in the Sheet when consent changes to No; it is only not shown.
+ */
+function isConsentSigned() {
+  return Boolean(patient) && patient.consent_signed === "yes";
 }
 
 /** True when the patient's amputation side is Bilateral. */
@@ -2532,15 +2491,4 @@ function showFormError(message) {
   const error = document.getElementById("followup-form-error");
   error.textContent = message;
   error.hidden = !message;
-}
-
-/**
- * Fills a dropdown. choices is a list of [value, label]. blankLabel, when
- * given, adds a first option with an empty value (for example "Not recorded").
- */
-function fillSelect(select, choices, blankLabel) {
-  const options = [];
-  if (blankLabel) options.push(new Option(blankLabel, ""));
-  choices.forEach(([value, label]) => options.push(new Option(label, value)));
-  select.replaceChildren(...options);
 }

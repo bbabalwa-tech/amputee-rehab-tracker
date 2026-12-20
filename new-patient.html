@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en-ZA">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Ask search engines not to list this page: it is where patient details are typed. -->
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Add patient: Amputee Rehab Tracker</title>
+    <link rel="stylesheet" href="style.css" />
+    <!-- defer: run the scripts after the page below has been read, in this order.
+         shared.js holds what this page shares with the other pages. -->
+    <script src="shared.js" defer></script>
+    <script src="new-patient.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container site-header-inner">
+        <div class="header-brand">
+          <p class="product-name">Amputee Rehab Tracker</p>
+          <nav class="header-nav" aria-label="Pages">
+            <a class="header-nav-link" href="index.html">Dashboard</a>
+            <a class="header-nav-link" href="insights.html">Insights</a>
+            <a class="header-nav-action" href="new-patient.html" aria-current="page">
+              <span aria-hidden="true">+</span> Add patient
+            </a>
+          </nav>
+        </div>
+        <div class="tenant">
+          <p class="tenant-name" id="tenant-name"></p>
+          <div class="account" id="account" hidden>
+            <p class="account-email" id="account-email"></p>
+            <button type="button" class="button button-on-dark" id="sign-out-button">
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="container page-content">
+      <p class="back-link-row">
+        <a class="back-link" href="index.html">&larr; Back to dashboard</a>
+      </p>
+      <h1>Add a new patient</h1>
+      <p class="page-lead">
+        Only full name and primary phone are required. Everything else can be added later from the
+        patient's record.
+      </p>
+
+      <!-- Only one of these four blocks shows at a time: signed out, loading, error or the form. -->
+      <div class="status" id="signed-out-state" hidden>
+        <p class="status-title">Sign in to add a patient.</p>
+        <p>Use the Google account your clinic added to the tracker's Staff list.</p>
+        <p class="sign-in-message" id="sign-in-message" role="status" hidden></p>
+        <!-- Google draws its "Sign in with Google" button inside this box. -->
+        <div class="sign-in-button" id="google-sign-in-button"></div>
+      </div>
+
+      <div class="status status-loading" id="loading-state" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <p id="loading-message">Loading...</p>
+      </div>
+
+      <div class="status status-error" id="error-state" role="alert" hidden>
+        <p class="status-title">The Add patient page could not open.</p>
+        <p class="status-hint" id="error-hint" hidden></p>
+        <p id="error-message"></p>
+        <button type="button" class="button" id="retry-button">Try again</button>
+      </div>
+
+      <div id="new-patient-view" hidden>
+        <!-- novalidate: the page checks the boxes itself (new-patient.js), so
+             the browser's own bubbles don't appear in a different style. -->
+        <form class="details-card new-patient-form" id="new-patient-form" novalidate>
+          <p class="form-hint" aria-hidden="true"><span class="required-mark">*</span> Required</p>
+          <!-- Problems found when Save is pressed. role="alert" makes a screen
+               reader read out each new message. It is always on the page (empty
+               when all is well), because some screen readers miss a live region
+               that only appears at the moment it is filled. tabindex="-1" lets
+               the page move focus here for a problem that is about no one field. -->
+          <div class="form-error-summary" id="form-error-summary" role="alert" tabindex="-1"></div>
+
+          <!-- new-patient.js draws the Personal, Care, Amputation and fitting,
+               and Consent sections here (FORM_SECTIONS). -->
+          <div class="form-sections" id="form-sections"></div>
+
+          <div class="form-actions">
+            <!-- type="button", not "submit": only pressing Save sends the form,
+                 never Enter in a box. -->
+            <button type="button" class="action-button button-primary" id="save-patient-button">
+              <span class="action-label">Save patient</span>
+            </button>
+            <button type="button" class="action-button" id="cancel-patient-button">
+              <span class="action-label">Cancel</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </main>
+
+    <!-- shared.js expects a toast box on every page. -->
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <footer class="site-footer">
+      <div class="container">
+        <p>
+          Demo data only. Sign-in is now required, but never enter a real patient's details until
+          the POPIA steps in the V1 build spec are done, starting with a signed Operator Agreement.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

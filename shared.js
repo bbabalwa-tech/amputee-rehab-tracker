@@ -1,9 +1,11 @@
 /**
  * Amputee Rehab Tracker: code shared by every page
  *
- * The dashboard (index.html with app.js) and the patient record page
- * (patient.html with patient.js) both load this file first. It holds what
- * the two pages do the same way, so it is written once:
+ * Every page loads this file first: the dashboard (index.html with app.js),
+ * the patient record page (patient.html with patient.js), the Insights page
+ * (insights.html with insights.js) and the Add patient page
+ * (new-patient.html with new-patient.js). It holds what the pages do the
+ * same way, so it is written once:
  *
  *   Settings              which clinic's web app to read, the clinic name, the sign-in client ID
  *   startPage()           fills in the header, then signs in and calls the page's own load()
@@ -13,6 +15,7 @@
  *   toasts                showToast() shows one short message at the bottom
  *   info tips             makeInfoTip() builds the small "i" that explains "critical"
  *   date fields           makeDateField(): a dd/mm/yyyy text box with a "Pick date" button
+ *   patient dropdowns     PATIENT_CHOICES and fillSelect(), for the patient page and Add patient
  *   small builders and formatting helpers used by both pages
  *
  * How a page uses it: the page's own script calls startPage() once, with
@@ -263,8 +266,7 @@ function readSavedToken() {
   try {
     const token = sessionStorage.getItem(TOKEN_STORAGE_KEY);
     if (!token) return null;
-    const middle = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    const claims = JSON.parse(atob(middle));
+    const claims = readTokenClaims(token);
     const nowSeconds = Date.now() / 1000;
     if (typeof claims.exp === "number" && claims.exp - TOKEN_EXPIRY_MARGIN_SECONDS > nowSeconds) {
       return token;
@@ -274,6 +276,26 @@ function readSavedToken() {
   }
   forgetToken();
   return null;
+}
+
+/**
+ * The details inside a Google ID token ("claims"), such as email and exp.
+ * The middle of its three dot-separated parts is JSON written in base64url
+ * (base64 with - and _ in place of + and /). Throws when the token is
+ * damaged. This only reads the token: the server is what checks it is real.
+ */
+function readTokenClaims(token) {
+  const middle = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+  return JSON.parse(atob(middle));
+}
+
+/** The signed-in person's email from their token, or "" when it can't be read. */
+function signedInEmailFromToken() {
+  try {
+    return String(readTokenClaims(idToken).email || "");
+  } catch {
+    return "";
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -653,6 +675,83 @@ function parseDayMonthYear(text) {
     return "";
   }
   return year + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+}
+
+// ---------------------------------------------------------------------------
+// 6b. Patient dropdowns (used by the patient page and the Add patient page)
+// ---------------------------------------------------------------------------
+// The amputation levels, for the patient's three amputation fields and a
+// device's level. They MUST match AMPUTATION_LEVELS in backend/Code.gs.
+const AMPUTATION_LEVELS = [
+  "Transfemoral (above knee)",
+  "Through knee / Knee disarticulation",
+  "Transtibial (below knee)",
+  "Syme's / Ankle disarticulation",
+  "Hip disarticulation",
+  "Hemipelvectomy",
+  "Transradial (below elbow)",
+  "Transhumeral (above elbow)",
+  "Shoulder disarticulation",
+  "Other",
+  "Not recorded",
+];
+
+// The amputation side that has a second level (see second_side_level), and
+// the answer for "not known yet".
+const BILATERAL = "Bilateral";
+const NOT_RECORDED = "Not recorded";
+
+/** A dropdown list whose saved values are their labels: [[text, text], ...]. */
+function sameText(values) {
+  return values.map((value) => [value, value]);
+}
+
+// The dropdown values for the Patients tab. They MUST match PATIENT_CHOICES
+// and AMPUTATION_CHOICES in backend/Code.gs (which match the Sheet's own
+// dropdowns): the server refuses anything else. Each entry is [value saved
+// in the Sheet, label on screen].
+const PATIENT_CHOICES = {
+  gender: [
+    ["female", "Female"],
+    ["male", "Male"],
+    ["other", "Other"],
+    ["prefer not to say", "Prefer not to say"],
+  ],
+  // The amputation fields (Session 13) save their label as the value, so
+  // each entry is the same text twice. See sameText() above.
+  amputation_side: sameText(["Left", "Right", BILATERAL, NOT_RECORDED]),
+  amputation_level: sameText(AMPUTATION_LEVELS),
+  second_side_level: sameText(AMPUTATION_LEVELS),
+  amputation_cause: [
+    ["diabetes", "Diabetes"],
+    ["trauma", "Trauma"],
+    ["vascular", "Vascular"],
+    ["congenital", "Congenital"],
+    ["infection", "Infection"],
+    ["cancer", "Cancer"],
+    ["other", "Other"],
+  ],
+  consent_signed: [
+    ["yes", "Yes"],
+    ["no", "No"],
+  ],
+  status: [
+    ["active", "Active"],
+    ["inactive", "Inactive"],
+    ["lost_to_follow_up", "Lost to follow-up"],
+    ["deceased", "Deceased"],
+  ],
+};
+
+/**
+ * Fills a dropdown. choices is a list of [value, label]. blankLabel, when
+ * given, adds a first option with an empty value (for example "Not recorded").
+ */
+function fillSelect(select, choices, blankLabel) {
+  const options = [];
+  if (blankLabel) options.push(new Option(blankLabel, ""));
+  choices.forEach(([value, label]) => options.push(new Option(label, value)));
+  select.replaceChildren(...options);
 }
 
 // ---------------------------------------------------------------------------
