@@ -1174,9 +1174,12 @@ patient page is refused, so do these steps in one sitting.
    and Level fill in from the patient's amputation. Press **Save device**:
    a coral-edged card shows it with its days in service.
 5. Press **Change status**, choose **Replacement needed** and **Socket no
-   longer fits**, press **Save**. The device moves to **Previous devices**
-   with a yellow badge. In the Sheet's **Devices** tab, `fitted_by` and
-   `created_by` are unchanged and `last_updated_by` is your email.
+   longer fits**, press **Save**. The card stays, now with a yellow badge,
+   because the patient still wears it. In the Sheet's **Devices** tab,
+   `fitted_by` and `created_by` are unchanged and `last_updated_by` is your
+   email.
+6. Add another **Prosthetic leg** for the same side. The new one gets the
+   card and the old one moves to **Previous devices**.
 
 ### If something goes wrong
 
