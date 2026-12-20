@@ -469,3 +469,21 @@ test("patient 16. addPatient now checks dropdowns and dates the same way", () =>
   assert.equal(good.ok, true, good.error);
   assert.equal(code.tabs.Patients.rows.length, 4);
 });
+
+test("patient 17. getPatient sends created_by and completed_by with the @ and every other character", () => {
+  // addPatient and addFollowup store emails with a leading apostrophe (the
+  // Sheet's "keep as text" mark). Only that mark may be removed on the way out.
+  const email = "nurse.a+clinic@demo-clinic.org.za";
+  const code = setup();
+  code.tabs.Patients.rows[1][PATIENT_HEADERS.indexOf("created_by")] = "'" + email;
+  const fOld = code.tabs.Followups.rows.findIndex((row) => row[0] === "f-old");
+  code.tabs.Followups.rows[fOld][FOLLOWUP_HEADERS.indexOf("completed_by")] = "'" + email;
+
+  const answer = post(code, { action: "getPatient", patient_id: "p1" });
+  assert.equal(answer.ok, true, answer.error);
+  assert.equal(answer.patient.created_by, email);
+  const old = answer.patient.followups.find((f) => f.followup_id === "f-old");
+  assert.equal(old.completed_by, email);
+  // The Audit Log row for this read names the reader in full too.
+  assert.equal(auditRows(code).pop().user_email, NURSE);
+});
