@@ -1956,6 +1956,166 @@ textarea.input {
 }
 
 /* ------------------------------------------------------------------ */
+/* Amputation summary and Devices (Session 13)                         */
+/* ------------------------------------------------------------------ */
+/* "Right transfemoral (above knee)": the amputation in one line, above the
+   fields, in the Deep Atlantic of the section headings. */
+.amputation-summary {
+  margin: 0.25rem 0 0.35rem;
+  font-family: var(--font-heading);
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--brand-primary);
+}
+
+/* The Devices group takes the full width of the details card. */
+.devices-group {
+  grid-column: 1 / -1;
+}
+
+/* The heading with Add device at its right. */
+.devices-header {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+  border-bottom: 2px solid var(--brand-primary);
+}
+
+.devices-header .detail-group-title {
+  flex: 1;
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+
+.devices-header .add-device-button {
+  margin-bottom: 0.4rem;
+}
+
+.devices-group .empty-message {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  box-shadow: none;
+}
+
+.device-form {
+  margin: 0 0 1rem;
+}
+
+/* The current device: a card with a Warm Coral edge, so it stands out from
+   the history under it. */
+.current-devices {
+  display: grid;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+
+.device-card {
+  padding: 1rem 1.1rem;
+  background: var(--surface-card);
+  border: 1px solid var(--border-soft);
+  border-left: 4px solid var(--brand-coral);
+  border-radius: var(--radius-button);
+  box-shadow: var(--shadow-card);
+  transition: background-color 600ms ease-out;
+}
+
+.device-card.is-new {
+  animation: new-item 2400ms ease-out;
+}
+
+.device-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.device-card-title {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.device-card .device-facts {
+  margin-top: 0.75rem;
+}
+
+@media (min-width: 64rem) {
+  .device-card .device-facts {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+/* Long emails wrap instead of pushing the card wider. */
+.device-facts dd,
+.device-item dd {
+  overflow-wrap: anywhere;
+}
+
+.action-button.device-edit-button {
+  margin-top: 0.75rem;
+}
+
+.devices-subtitle {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* Device status badges:
+   Active: Eucalyptus with Graphite text (5.51 to 1), like Reached.
+   Replacement needed: Sunshine with Graphite text (6.73 to 1).
+   Abandoned: Critical Red with white text (5.15 to 1).
+   Recovered for recycling: Deep Atlantic with white text (9.22 to 1).
+   Decommissioned: muted grey with white text (5.06 to 1). */
+.badge-device-active {
+  background: var(--tone-success);
+}
+
+.badge-device-replacement {
+  background: var(--tone-warning);
+}
+
+.badge-device-abandoned {
+  color: var(--text-inverse);
+  background: var(--tone-critical);
+}
+
+.badge-device-recovered {
+  color: var(--text-inverse);
+  background: var(--brand-primary);
+}
+
+.badge-device-decommissioned {
+  color: var(--text-inverse);
+  background: var(--text-muted);
+}
+
+/* The history's dots follow the device badge, like the follow-up history. */
+.timeline-item:has(.badge-device-active) {
+  --dot-tone: var(--tone-success);
+}
+
+.timeline-item:has(.badge-device-replacement) {
+  --dot-tone: var(--tone-warning);
+}
+
+.timeline-item:has(.badge-device-abandoned) {
+  --dot-tone: var(--tone-critical);
+}
+
+.timeline-item:has(.badge-device-decommissioned) {
+  --dot-tone: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ */
 /* Footer                                                              */
 /* ------------------------------------------------------------------ */
 .site-footer {

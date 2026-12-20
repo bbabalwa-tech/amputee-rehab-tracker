@@ -98,7 +98,10 @@ function fakePatient() {
     nearest_clinic: "Demo Clinic",
     distance_to_clinic_km: 14.5,
     amputation_date: "2026-09-01",
-    amputation_level: "transtibial",
+    amputation_level_legacy: "transtibial",
+    amputation_side: "Left",
+    amputation_level: "Transtibial (below knee)",
+    second_side_level: "",
     amputation_cause: "diabetes",
     assessment_date: "2026-10-01",
     fitting_date: "2026-11-04",
@@ -194,8 +197,8 @@ test("patient page 1. the record shows the name as heading, the status badge and
   assert.equal(badge.textContent, "Active");
   assert.equal(badge.getAttribute("aria-label"), "Status: Active");
   assert.ok(badge.classList.contains("badge-active"));
-  // All 24 Patients tab columns have a place on the page.
-  assert.equal(vm.runInContext("fieldContainers", t.page).size, 24);
+  // All 27 Patients tab columns have a place on the page.
+  assert.equal(vm.runInContext("fieldContainers", t.page).size, 27);
   // The phone opens the dialler and keeps its leading 0.
   const phone = t.field("primary_phone").querySelector("a");
   assert.equal(phone.href, "tel:0821234567");
@@ -1262,4 +1265,324 @@ test("patient page 40. Added by, Logged by and Signed in as show the full email,
     t.document.getElementById("account-email").textContent,
     "Signed in as " + TRICKY_EMAIL
   );
+});
+
+// ---------------------------------------------------------------------------
+// Session 13: amputation side and level, and devices
+// ---------------------------------------------------------------------------
+
+/** A Bilateral patient: right transfemoral, left transtibial. */
+const BILATERAL_PATIENT = {
+  amputation_side: "Bilateral",
+  amputation_level: "Transfemoral (above knee)",
+  second_side_level: "Transtibial (below knee)",
+};
+
+/** One device, as getPatient sends it. */
+function fakeDevice(id, status, fitted, extra) {
+  return Object.assign(
+    {
+      device_id: id,
+      patient_id: "p1",
+      device_type: "Prosthetic leg",
+      side: "Right",
+      level: "Transfemoral (above knee)",
+      construction: "Modular",
+      fitted_date: fitted,
+      fitted_by: "prosthetist@clinic.org",
+      status,
+      status_reason: status === "Active" ? "Not applicable" : "Socket no longer fits",
+      status_change_date: "",
+      notes: "",
+      created_by: "admin@clinic.org",
+      created_at: fitted + "T09:00:00.000Z",
+    },
+    extra || {}
+  );
+}
+
+/** The patient page, with the given devices and staff list. */
+function devicesPage(options) {
+  const t = patientPage(options);
+  vm.runInContext(
+    'staffEmails = ["nurse@clinic.org", "prosthetist@clinic.org"]; signedInEmail = "nurse@clinic.org";',
+    t.page
+  );
+  const section = vm.runInContext("devicesSection", t.page);
+  return Object.assign(t, {
+    section,
+    cards: () => section.querySelectorAll(".device-card"),
+    items: () => section.querySelectorAll(".device-item"),
+    form: () => vm.runInContext("deviceForm", t.page),
+    editor: () => vm.runInContext("deviceEditor", t.page),
+  });
+}
+
+/** The label and value pairs inside an element, as { label: value }. */
+function pairs(element) {
+  const out = {};
+  element.querySelectorAll(".timeline-pair").forEach((pair) => {
+    out[pair.children[0].textContent] = pair.children[1].textContent;
+  });
+  return out;
+}
+
+test("patient page 41. Amputation and fitting shows Side and Level, and the second side level only for Bilateral", () => {
+  const one = patientPage();
+  assert.equal(one.field("amputation_side").hidden, false);
+  assert.equal(one.field("amputation_level").hidden, false);
+  assert.equal(one.field("second_side_level").hidden, true);
+  assert.match(one.field("amputation_level").textContent, /^Amputation level/);
+  assert.equal(
+    vm.runInContext("amputationSummary", one.page).textContent,
+    "Left transtibial (below knee)"
+  );
+  // The value from before the split is shown, read only.
+  assert.match(one.field("amputation_level_legacy").textContent, /Recorded before the split/);
+  assert.equal(one.field("amputation_level_legacy").querySelector(".edit-button"), null);
+
+  const both = patientPage({ patient: BILATERAL_PATIENT });
+  assert.equal(both.field("second_side_level").hidden, false);
+  assert.match(both.field("amputation_level").textContent, /^Amputation level \(right side\)/);
+  assert.match(both.field("second_side_level").textContent, /^Second side level \(left side\)/);
+  assert.equal(
+    vm.runInContext("amputationSummary", both.page).textContent,
+    "Bilateral: Right transfemoral, Left transtibial"
+  );
+
+  const unknown = patientPage({
+    patient: { amputation_side: "Not recorded", amputation_level: "Not recorded" },
+  });
+  assert.equal(vm.runInContext("amputationSummary", unknown.page).textContent, "Not recorded");
+});
+
+test("patient page 42. changing the side to Right sends only the side, then hides the cleared second side", async () => {
+  const t = patientPage({ patient: BILATERAL_PATIENT });
+  click(t.editButton("amputation_side"));
+  const select = t.editorInput("amputation_side");
+  // The side's own "Not recorded" is a choice; there is no extra blank one.
+  assert.deepEqual(
+    select.children.map((o) => o.value),
+    ["Left", "Right", "Bilateral", "Not recorded"]
+  );
+  select.value = "Right";
+  click(t.field("amputation_side").querySelector(".editor-save"));
+  assert.deepEqual(t.sent[0], {
+    action: "updatePatient",
+    patient_id: "p1",
+    changes: { amputation_side: "Right" },
+  });
+  await t.serverSays.ok({
+    changed_fields: ["amputation_side", "second_side_level"],
+    patient: Object.assign(fakePatient(), BILATERAL_PATIENT, {
+      amputation_side: "Right",
+      second_side_level: "",
+    }),
+  });
+  assert.equal(t.field("second_side_level").hidden, true);
+  assert.equal(
+    vm.runInContext("amputationSummary", t.page).textContent,
+    "Right transfemoral (above knee)"
+  );
+});
+
+test("patient page 43. an Active device shows as a card with its details and days in service", () => {
+  const t = devicesPage({
+    patient: { devices: [fakeDevice("d1", "Active", "2026-11-08", { notes: "Hydraulic knee." })] },
+  });
+  assert.equal(t.cards().length, 1);
+  const card = t.cards()[0];
+  assert.equal(card.querySelector(".device-card-title").textContent, "Prosthetic leg");
+  assert.equal(card.querySelector(".badge").textContent, "Active");
+  assert.deepEqual(pairs(card), {
+    Side: "Right",
+    Level: "Transfemoral (above knee)",
+    Construction: "Modular",
+    Fitted: "8 Nov 2026",
+    "Days in service": "30 days", // 8 Nov to the test's 8 Dec
+    "Fitted by": "prosthetist@clinic.org",
+  });
+  assert.equal(card.querySelector(".timeline-notes").textContent, "Hydraulic knee.");
+  assert.equal(card.querySelector(".device-edit-button").textContent, "Change status");
+  assert.equal(t.items().length, 0);
+
+  const none = devicesPage({ patient: { devices: [] } });
+  assert.equal(none.cards().length, 0);
+  assert.match(none.section.textContent, /No active device recorded\./);
+  assert.match(none.section.textContent, /No previous devices\./);
+});
+
+test("patient page 44. previous devices are a timeline with a badge colour for each status", () => {
+  const t = devicesPage({
+    patient: {
+      devices: [
+        fakeDevice("d5", "Active", "2026-11-01"),
+        fakeDevice("d4", "Replacement needed", "2026-01-01"),
+        fakeDevice("d3", "Abandoned", "2025-06-01"),
+        fakeDevice("d2", "Recovered for recycling", "2025-01-01"),
+        fakeDevice("d1", "Decommissioned", "2024-01-01"),
+      ],
+    },
+  });
+  const items = t.items();
+  assert.equal(t.section.querySelector(".device-timeline").tagName, "OL");
+  assert.deepEqual(
+    items.map((item) => [
+      item.querySelector(".badge").textContent,
+      item.querySelector(".badge").className.replace("badge ", ""),
+    ]),
+    [
+      ["Replacement needed", "badge-device-replacement"], // Sunshine
+      ["Abandoned", "badge-device-abandoned"], // Critical Red
+      ["Recovered for recycling", "badge-device-recovered"], // Deep Atlantic
+      ["Decommissioned", "badge-device-decommissioned"], // muted grey
+    ]
+  );
+  assert.equal(
+    t.cards()[0].querySelector(".badge").className,
+    "badge badge-device-active" // Eucalyptus
+  );
+  items.forEach((item) => {
+    assert.equal(item.querySelector(".device-edit-button").textContent, "Edit");
+  });
+});
+
+test("patient page 45. Add device opens a form with the device dropdowns, today's date and the staff list", () => {
+  const t = devicesPage({ patient: { devices: [] } });
+  const add = t.section.querySelector(".add-device-button");
+  assert.equal(add.textContent, "Add device");
+  assert.ok(add.classList.contains("button-primary"));
+  click(add);
+  const form = t.form();
+  assert.ok(form);
+  assert.equal(t.document.activeElement, form.type);
+  const values = (select) => select.children.map((o) => o.value);
+  assert.deepEqual(values(form.type), [
+    "",
+    "Prosthetic leg",
+    "Prosthetic arm",
+    "Walker",
+    "Crutches",
+    "Wheelchair",
+    "Other",
+  ]);
+  assert.deepEqual(values(form.construction), ["Modular", "Exoskeletal", "Not recorded"]);
+  assert.equal(form.construction.value, "Not recorded");
+  assert.equal(form.fittedDate.input.value, "08/12/2026");
+  assert.deepEqual(values(form.fittedBy), ["nurse@clinic.org", "prosthetist@clinic.org"]);
+  assert.equal(form.fittedBy.value, "nurse@clinic.org");
+
+  // Saving without a type asks for one and sends nothing.
+  click(form.save);
+  assert.equal(form.error.textContent, "Choose the device type.");
+  assert.equal(t.sent.length, 0);
+});
+
+test("patient page 46. a prosthetic device takes its side and level from the patient's amputation", () => {
+  const t = devicesPage({ patient: Object.assign({ devices: [] }, BILATERAL_PATIENT) });
+  click(t.section.querySelector(".add-device-button"));
+  const form = t.form();
+  form.type.value = "Prosthetic leg";
+  dispatch(form.type, "change");
+  // Bilateral patient with different levels: a set has no single level.
+  assert.equal(form.side.value, "Bilateral set");
+  assert.equal(form.level.value, "");
+  form.side.value = "Right";
+  dispatch(form.side, "change");
+  assert.equal(form.level.value, "Transfemoral (above knee)"); // amputation_level
+  form.side.value = "Left";
+  dispatch(form.side, "change");
+  assert.equal(form.level.value, "Transtibial (below knee)"); // second_side_level
+  // A walker is not for a side or a level.
+  form.type.value = "Walker";
+  dispatch(form.type, "change");
+  assert.equal(form.side.value, "Left"); // picked by hand above, so kept
+  assert.equal(form.level.value, "Not applicable");
+
+  // A one-sided patient: the side and level fill in together.
+  const one = devicesPage({ patient: { devices: [] } });
+  click(one.section.querySelector(".add-device-button"));
+  const oneForm = one.form();
+  oneForm.type.value = "Prosthetic leg";
+  dispatch(oneForm.type, "change");
+  assert.equal(oneForm.side.value, "Left");
+  assert.equal(oneForm.level.value, "Transtibial (below knee)");
+});
+
+test("patient page 47. Save device sends addDevice and shows the new device as the current card", async () => {
+  const t = devicesPage({ patient: { devices: [] } });
+  click(t.section.querySelector(".add-device-button"));
+  const form = t.form();
+  form.type.value = "Prosthetic leg";
+  dispatch(form.type, "change");
+  form.construction.value = "Modular";
+  form.notes.value = "  First fitting.  ";
+  click(form.save);
+  assert.deepEqual(t.sent[0], {
+    action: "addDevice",
+    patient_id: "p1",
+    device: {
+      device_type: "Prosthetic leg",
+      construction: "Modular",
+      fitted_date: "2026-12-08",
+      fitted_by: "nurse@clinic.org",
+      status: "Active",
+      status_reason: "Not applicable",
+      side: "Left",
+      level: "Transtibial (below knee)",
+      notes: "First fitting.",
+    },
+  });
+  // A second press while it is sending does nothing.
+  click(form.save);
+  assert.equal(t.sent.length, 1);
+  await t.serverSays.ok({ device_id: "d-new" });
+  assert.equal(t.cards().length, 1);
+  assert.equal(t.cards()[0].dataset.deviceId, "d-new");
+  assert.ok(t.cards()[0].classList.contains("is-new"));
+  assert.equal(t.form(), null);
+  assert.match(t.toast.textContent, /^Saved: the Prosthetic leg fitted 8 Dec 2026 was added\.$/);
+});
+
+test("patient page 48. Change status sends only the fields that changed, then the device moves to the history", async () => {
+  const t = devicesPage({
+    patient: { devices: [fakeDevice("d1", "Active", "2026-03-01")] },
+  });
+  click(t.cards()[0].querySelector(".device-edit-button"));
+  const panel = t.editor();
+  assert.equal(panel.status.value, "Active");
+  assert.equal(panel.reason.value, "Not applicable");
+  panel.status.value = "Replacement needed";
+  dispatch(panel.status, "change");
+  // A new status is dated today.
+  assert.equal(panel.dateField.input.value, "08/12/2026");
+  panel.reason.value = "Socket no longer fits";
+  click(panel.save);
+  assert.deepEqual(t.sent[0], {
+    action: "updateDevice",
+    device_id: "d1",
+    changes: {
+      status: "Replacement needed",
+      status_reason: "Socket no longer fits",
+      status_change_date: "2026-12-08",
+    },
+  });
+  await t.serverSays.ok({
+    changed_fields: ["status", "status_reason", "status_change_date"],
+    device: fakeDevice("d1", "Replacement needed", "2026-03-01", {
+      status_change_date: "2026-12-08",
+    }),
+  });
+  assert.equal(t.cards().length, 0);
+  assert.equal(t.items().length, 1);
+  assert.equal(t.items()[0].querySelector(".badge").textContent, "Replacement needed");
+
+  // Edit on the history opens the same panel. Changing only the reason sends only the reason.
+  click(t.items()[0].querySelector(".device-edit-button"));
+  const again = t.editor();
+  again.reason.value = "Damaged components";
+  click(again.save);
+  assert.deepEqual(t.sent[1].changes, { status_reason: "Damaged components" });
+  // Who fitted the device is never sent from here.
+  assert.equal("fitted_by" in t.sent[1].changes, false);
 });
