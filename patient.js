@@ -1805,6 +1805,20 @@ function makeDeviceCard(device) {
   card.className = "device-card";
   card.dataset.deviceId = device.device_id || "";
   card.setAttribute("aria-label", "Current device: " + describeDevice(device));
+  if (device.status === REPLACEMENT_NEEDED) {
+    // A Sunshine strip across the top: the device is still being worn, but
+    // a new one is due. It goes once the replacement is added.
+    card.classList.add("device-card-replacement");
+    const strip = document.createElement("p");
+    strip.className = "device-card-strip";
+    strip.textContent =
+      "Replacement needed" +
+      (device.status_reason && device.status_reason !== NOT_APPLICABLE
+        ? ": " + device.status_reason.toLowerCase()
+        : "") +
+      ". Still being worn until the new device is fitted.";
+    card.appendChild(strip);
+  }
   const top = document.createElement("div");
   top.className = "device-card-top";
   const title = document.createElement("p");

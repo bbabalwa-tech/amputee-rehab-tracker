@@ -1404,6 +1404,7 @@ test("patient page 43. an Active device shows as a card with its details and day
   });
   assert.equal(card.querySelector(".timeline-notes").textContent, "Hydraulic knee.");
   assert.equal(card.querySelector(".device-edit-button").textContent, "Change status");
+  assert.equal(card.querySelector(".device-card-strip"), null); // only for Replacement needed
   assert.equal(t.items().length, 0);
 
   const none = devicesPage({ patient: { devices: [] } });
@@ -1577,6 +1578,12 @@ test("patient page 48. Change status sends only the fields that changed, then th
   assert.equal(t.cards().length, 1);
   assert.equal(t.items().length, 0);
   assert.equal(t.cards()[0].querySelector(".badge").className, "badge badge-device-replacement");
+  // ... with a Sunshine warning strip saying it is still being worn.
+  assert.equal(
+    t.cards()[0].querySelector(".device-card-strip").textContent,
+    "Replacement needed: socket no longer fits. Still being worn until the new device is fitted."
+  );
+  assert.ok(t.cards()[0].classList.contains("device-card-replacement"));
 
   // Changing only the reason sends only the reason.
   click(t.cards()[0].querySelector(".device-edit-button"));

@@ -2023,6 +2023,17 @@ textarea.input {
   transition: background-color 600ms ease-out;
 }
 
+/* A device marked Replacement needed is still worn, so it keeps its card,
+   with a Sunshine strip across the top: Graphite on Sunshine, 6.73 to 1. */
+.device-card-strip {
+  margin: -1rem -1.1rem 0.85rem;
+  padding: 0.5rem 1.1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  background: var(--tone-warning);
+  border-radius: 0 var(--radius-button) 0 0;
+}
+
 .device-card.is-new {
   animation: new-item 2400ms ease-out;
 }
