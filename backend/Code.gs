@@ -21,6 +21,8 @@
  *   updateDevice()          checks and saves changes to one device, keeping who fitted it
  *   getDevicesForPatient()  reads one patient's devices, newest fitted first
  *   getDashboardData()      reads both tabs and works out the dashboard numbers and lists
+ *   getInsightsData()       works out the Insights page's chart numbers (counts only)
+ *   getInsightsDrilldown()  lists the patients behind one number on the Insights page
  *   scheduleFollowups()     daily job: adds each active patient's five standard follow-ups
  *   checkAccess_()          checks the sign-in token and the Staff tab
  *   doPost()                web entry point: every request from the dashboard page
@@ -37,6 +39,7 @@
  *   testAddPatient()        editor button: adds one fake patient
  *   testAddFollowup()       editor button: logs one fake follow-up for a TEST patient
  *   testGetDashboardData()  editor button: prints the dashboard numbers
+ *   testGetInsightsData()   editor button: prints the Insights page numbers (last 90 days)
  *
  * How dates are stored: when a value is written to the Sheet, text shaped like
  * a date ("2026-12-18") or a UTC timestamp ("2026-12-18T07:30:00.000Z") is
@@ -2108,7 +2111,7 @@ function buildDashboard_(patients, followups, today, sheetTimeZone) {
     const scheduled = toDayNumber_(f.scheduled_date, sheetTimeZone);
     if (scheduled === null) return;
 
-    const key = [patientId, cleanText_(f.followup_type).toLowerCase(), scheduled].join("|");
+    const key = plannedContactKey_(f, scheduled);
     if (!planned[key]) {
       planned[key] = { row: f, patient: patient, scheduled: scheduled, closed: false };
       plannedOrder.push(key);
@@ -2498,6 +2501,820 @@ function removeScheduleTriggers_() {
 }
 
 // ---------------------------------------------------------------------------
+// 4b. Insights page numbers (Session 14)
+// ---------------------------------------------------------------------------
+// The Insights page (insights.html) is for the clinic coordinator, not for
+// funders. Every chart on it answers one of five questions:
+//
+//   1. Who are our patients?                 amputation levels and causes
+//   2. What devices are in the field now?    devices in use by type, all by status
+//   3. Why are devices leaving service?      the status_reason of each one
+//   4. Are we reaching people early enough?  contact success rate, week by week
+//   5. Is the overdue backlog shrinking?     overdue and critical counts, and
+//                                            follow-ups scheduled against done
+//
+// getInsightsData() works out every number here, on the server, and sends
+// back counts only: never a name or a phone number. That is why its Audit
+// Log row can be written before the answer goes back without listing anyone.
+//
+// Pressing a bar on the page asks getInsightsDrilldown() for the people
+// behind that one number. That answer does hold names and phone numbers, so
+// it has its own Audit Log row (view_insights_drilldown), written before the
+// list is sent, the same "no log, no data" rule as the dashboard.
+//
+// Both use buildInsights_(), so the list a bar opens always has the same
+// people in it as the bar counts.
+//
+// Weeks run Monday to Sunday. The first and last week of a range can be
+// shorter than seven days when the range starts or ends mid-week; each
+// week's week_start is the first day of it that falls inside the range.
+
+// The date ranges the page offers, and how many days each covers, today
+// included. "All time" starts at the earliest date in the Sheet.
+const INSIGHTS = {
+  DEFAULT_PRESET: "last_90_days",
+  CUSTOM_PRESET: "custom",
+  ALL_TIME_PRESET: "all_time",
+  PRESETS: {
+    last_30_days: { label: "Last 30 days", days: 30 },
+    last_90_days: { label: "Last 90 days", days: 90 },
+    last_12_months: { label: "Last 12 months", days: 365 },
+    all_time: { label: "All time", days: null },
+  },
+  // The only keys getInsightsData accepts in options. Anything else is refused.
+  OPTION_KEYS: ["preset", "start_date", "end_date"],
+  // The only keys getInsightsDrilldown accepts in segment.
+  SEGMENT_KEYS: ["chart", "key", "series"],
+  // The longest range, in days (ten years). It keeps a typing slip such as
+  // 1026 instead of 2026 from asking for a thousand years of weeks.
+  MAX_RANGE_DAYS: 3653,
+  // Devices a patient is using now ("in the field").
+  IN_FIELD_STATUSES: ["Active", "Replacement needed"],
+  // Devices that have left service, or are about to, and so have a reason.
+  LEFT_SERVICE_STATUSES: [
+    "Abandoned",
+    "Recovered for recycling",
+    "Decommissioned",
+    "Replacement needed",
+  ],
+};
+
+// Every chart a bar can be pressed on, with the words the Audit Log uses
+// for it. series lists the lines or bar groups of a chart that has more
+// than one; a drill-down on those charts must name one.
+const INSIGHTS_CHARTS = {
+  amputation_level: { title: "Patients by amputation level", series: [] },
+  amputation_cause: { title: "Patients by amputation cause", series: [] },
+  not_recorded: { title: "Patients with details not recorded", series: [] },
+  device_type: { title: "Devices in the field by type", series: [] },
+  device_status: { title: "All devices by status", series: [] },
+  abandonment_reason: { title: "Why devices left service", series: [] },
+  contact_success: { title: "Contact success rate", series: [] },
+  overdue: { title: "Overdue and critical follow-ups", series: ["overdue", "critical"] },
+  followup_volume: { title: "Follow-up volume", series: ["scheduled", "completed"] },
+};
+
+// The three details the data quality line counts as missing.
+const INSIGHTS_NOT_RECORDED_KEYS = ["level", "cause", "side"];
+
+/**
+ * Works out every number on the Insights page for one date range, writes a
+ * view_insights row to the Audit Log, then returns the numbers.
+ *
+ * What the date range changes:
+ *  - why devices left service: only devices whose status_change_date is in
+ *    the range ("All time" also counts devices with no status_change_date)
+ *  - the three weekly charts: one point per week of the range
+ * Patient mix and the two device inventory charts describe the clinic as it
+ * is today, so the range does not change them. Patient mix counts active
+ * patients only, the same people as the dashboard's "Total active patients".
+ *
+ * @param {Object} options  { preset, start_date, end_date }, all optional.
+ *   preset is "last_30_days", "last_90_days" (the default),
+ *   "last_12_months", "all_time" or "custom". start_date and end_date are
+ *   "YYYY-MM-DD" and go with "custom" (sending them alone also means custom).
+ * @param {string} actorEmail  The signed-in staff member's email. Left out
+ *   when run from the editor, where the owner's email is used instead.
+ * @return {Object} { ok: true, date_range, patient_mix, device_inventory,
+ *   operational_health, rows_aggregated, devices_tab_missing, generated_at }
+ *   or { ok: false, error }.
+ */
+function getInsightsData(options, actorEmail) {
+  try {
+    const optionProblem = checkInsightsKeys_(options, INSIGHTS.OPTION_KEYS, "options");
+    if (optionProblem) return { ok: false, code: "bad_request", error: optionProblem };
+
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const data = readInsightsTabs_(spreadsheet);
+    const now = new Date();
+    const today = toDayNumber_(now, Session.getScriptTimeZone());
+    const range = resolveInsightsRange_(options, today, earliestInsightsDay_(data));
+    if (range.error) return { ok: false, code: "bad_request", error: range.error };
+
+    const built = buildInsights_(data, range, today);
+    const result = summariseInsights_(built, range, data);
+    result.generated_at = now.toISOString();
+
+    // Logged before the numbers go back: if the Audit Log can't be
+    // written, this throws and the catch below answers with an error.
+    appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+      timestamp: now.toISOString(),
+      user_email: actorEmail || Session.getEffectiveUser().getEmail(),
+      action: "view_insights",
+      patient_id: "",
+      tab_affected: insightsTabsRead_(data),
+      details:
+        "getInsights (" +
+        CONFIG.TENANT_NAME +
+        "): " +
+        describeInsightsRange_(range) +
+        "; counted " +
+        plural_(data.patients.length, "patient row") +
+        ", " +
+        plural_(data.followups.length, "follow-up row") +
+        " and " +
+        plural_(data.devices.length, "device row") +
+        "; counts only, no names",
+    });
+    return result;
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Lists the patients (or devices, or calls) behind one number on the
+ * Insights page: the bar, line point or data quality count that was
+ * pressed. Writes a view_insights_drilldown row to the Audit Log first.
+ *
+ * @param {Object} options  The same date range options as getInsightsData,
+ *   so the list matches the chart on screen.
+ * @param {Object} segment  { chart, key, series }. chart is one of
+ *   INSIGHTS_CHARTS. key is the bar's label as getInsightsData sent it (a
+ *   level, a cause, a device type, a status, a reason, "level", "cause" or
+ *   "side" for not_recorded, or a week_start for the weekly charts).
+ *   series is needed for the overdue chart ("overdue" or "critical") and
+ *   the follow-up volume chart ("scheduled" or "completed").
+ * @param {string} actorEmail  The signed-in staff member's email.
+ * @return {Object} { ok: true, chart, key, series, title, kind, rows,
+ *   date_range } or { ok: false, error }. kind is "patients", "devices",
+ *   "calls" or "followups", and says which details each row carries.
+ */
+function getInsightsDrilldown(options, segment, actorEmail) {
+  try {
+    const optionProblem = checkInsightsKeys_(options, INSIGHTS.OPTION_KEYS, "options");
+    if (optionProblem) return { ok: false, code: "bad_request", error: optionProblem };
+    const segmentProblem = checkInsightsSegment_(segment);
+    if (segmentProblem) return { ok: false, code: "bad_request", error: segmentProblem };
+
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const data = readInsightsTabs_(spreadsheet);
+    const now = new Date();
+    const today = toDayNumber_(now, Session.getScriptTimeZone());
+    const range = resolveInsightsRange_(options, today, earliestInsightsDay_(data));
+    if (range.error) return { ok: false, code: "bad_request", error: range.error };
+
+    const built = buildInsights_(data, range, today);
+    const chart = cleanText_(segment.chart);
+    const key = cleanText_(segment.key);
+    const series = cleanText_(segment.series);
+    const found = findInsightsSegment_(built, chart, key, series);
+    const rows = insightsDrilldownRows_(found.kind, found.members, data);
+    const title = INSIGHTS_CHARTS[chart].title + ": " + (series ? series + ", " : "") + key;
+
+    appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+      timestamp: now.toISOString(),
+      user_email: actorEmail || Session.getEffectiveUser().getEmail(),
+      action: "view_insights_drilldown",
+      patient_id: "",
+      tab_affected: insightsTabsRead_(data),
+      details:
+        "getInsightsDrilldown (" +
+        CONFIG.TENANT_NAME +
+        "): " +
+        title +
+        ", " +
+        describeInsightsRange_(range) +
+        "; listed " +
+        plural_(rows.length, "row"),
+    });
+    return {
+      ok: true,
+      chart: chart,
+      key: key,
+      series: series,
+      title: title,
+      kind: found.kind,
+      rows: rows,
+      date_range: insightsRangeForPage_(range),
+    };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Refuses anything that is not a plain object of allowed keys. Missing
+ * (undefined or null) counts as an empty object. Returns "" or a message.
+ */
+function checkInsightsKeys_(value, allowed, name) {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "object" || Array.isArray(value)) {
+    return name + " must be an object, for example {}.";
+  }
+  const unknown = Object.keys(value).filter(function (key) {
+    return allowed.indexOf(key) === -1;
+  });
+  if (unknown.length > 0) {
+    return (
+      "Unknown key in " +
+      name +
+      ": " +
+      unknown.join(", ") +
+      ". Use only: " +
+      allowed.join(", ") +
+      "."
+    );
+  }
+  return "";
+}
+
+/** Checks a drill-down segment. Returns "" or a message. */
+function checkInsightsSegment_(segment) {
+  if (segment === undefined || segment === null) return "segment is required.";
+  const keyProblem = checkInsightsKeys_(segment, INSIGHTS.SEGMENT_KEYS, "segment");
+  if (keyProblem) return keyProblem;
+  const chart = cleanText_(segment.chart);
+  if (!Object.prototype.hasOwnProperty.call(INSIGHTS_CHARTS, chart)) {
+    return "Unknown chart. Use one of: " + Object.keys(INSIGHTS_CHARTS).join(", ") + ".";
+  }
+  if (isBlank_(segment.key)) return "segment.key is required.";
+  const allowedSeries = INSIGHTS_CHARTS[chart].series;
+  const series = cleanText_(segment.series);
+  if (allowedSeries.length === 0 && series) {
+    return "The " + chart + " chart has no series. Leave segment.series out.";
+  }
+  if (allowedSeries.length > 0 && allowedSeries.indexOf(series) === -1) {
+    return "The " + chart + " chart needs segment.series: " + allowedSeries.join(" or ") + ".";
+  }
+  if (
+    chart === "not_recorded" &&
+    INSIGHTS_NOT_RECORDED_KEYS.indexOf(cleanText_(segment.key)) === -1
+  ) {
+    return (
+      "For not_recorded, segment.key is one of: " + INSIGHTS_NOT_RECORDED_KEYS.join(", ") + "."
+    );
+  }
+  return "";
+}
+
+/**
+ * Reads the three tabs the Insights page counts. The Devices tab is
+ * optional (before setupDevicesTab has been run there is none): its charts
+ * are then empty and devices_tab_missing is true.
+ */
+function readInsightsTabs_(spreadsheet) {
+  const devicesSheet = spreadsheet.getSheetByName(CONFIG.DEVICES_TAB);
+  return {
+    patients: getRowsAsObjects_(getTab_(spreadsheet, CONFIG.PATIENTS_TAB)),
+    followups: getRowsAsObjects_(getTab_(spreadsheet, CONFIG.FOLLOWUPS_TAB)),
+    devices: devicesSheet ? getRowsAsObjects_(devicesSheet) : [],
+    devicesTabMissing: !devicesSheet,
+    // Date cells come back as midnight in the SPREADSHEET's time zone, so
+    // they are read in that zone (see getDashboardData).
+    timeZone: spreadsheet.getSpreadsheetTimeZone(),
+  };
+}
+
+/** The tab_affected text for the Audit Log: the tabs that were read. */
+function insightsTabsRead_(data) {
+  const tabs = [CONFIG.PATIENTS_TAB, CONFIG.FOLLOWUPS_TAB];
+  if (!data.devicesTabMissing) tabs.push(CONFIG.DEVICES_TAB);
+  return tabs.join(", ");
+}
+
+/**
+ * The earliest day anything happened in the Sheet: a patient added or
+ * fitted, a follow-up scheduled or a call made, a device fitted or its
+ * status changed. "All time" starts here. null when the tabs are empty.
+ */
+function earliestInsightsDay_(data) {
+  let earliest = null;
+  const consider = function (value) {
+    const day = toDayNumber_(value, data.timeZone);
+    if (day !== null && (earliest === null || day < earliest)) earliest = day;
+  };
+  data.patients.forEach(function (p) {
+    consider(p.created_at);
+    consider(p.fitting_date);
+  });
+  data.followups.forEach(function (f) {
+    consider(f.scheduled_date);
+    consider(f.contact_attempted_date);
+  });
+  data.devices.forEach(function (d) {
+    consider(d.fitted_date);
+    consider(d.status_change_date);
+  });
+  return earliest;
+}
+
+/**
+ * Turns the page's options into a range of day numbers (see toDayNumber_),
+ * both ends included: { preset, start, end, label }, or { error }.
+ * Options must already have passed checkInsightsKeys_.
+ */
+function resolveInsightsRange_(options, today, earliestDay) {
+  const opts = options || {};
+  const hasDates = !isBlank_(opts.start_date) || !isBlank_(opts.end_date);
+  let preset = cleanText_(opts.preset);
+  if (!preset) preset = hasDates ? INSIGHTS.CUSTOM_PRESET : INSIGHTS.DEFAULT_PRESET;
+
+  if (preset === INSIGHTS.CUSTOM_PRESET) {
+    const start = parseInsightsDay_(opts.start_date);
+    const end = parseInsightsDay_(opts.end_date);
+    if (start === null || end === null) {
+      return { error: "A custom range needs start_date and end_date, written as YYYY-MM-DD." };
+    }
+    if (start > end) return { error: "start_date must be on or before end_date." };
+    if (end > today) return { error: "end_date can't be after today." };
+    if (end - start + 1 > INSIGHTS.MAX_RANGE_DAYS) {
+      return { error: "Choose a range of ten years or less." };
+    }
+    return {
+      preset: preset,
+      start: start,
+      end: end,
+      label: dayNumberToDisplay_(start) + " to " + dayNumberToDisplay_(end),
+    };
+  }
+
+  const known = INSIGHTS.PRESETS[preset];
+  if (!known) {
+    return {
+      error:
+        "Unknown preset. Use one of: " +
+        Object.keys(INSIGHTS.PRESETS).concat([INSIGHTS.CUSTOM_PRESET]).join(", ") +
+        ".",
+    };
+  }
+  if (hasDates) {
+    return { error: 'start_date and end_date only go with preset "custom".' };
+  }
+  let start;
+  if (known.days === null) {
+    // All time: from the first date in the Sheet, but at most ten years.
+    const tenYearsAgo = today - INSIGHTS.MAX_RANGE_DAYS + 1;
+    start = earliestDay === null ? today : Math.max(Math.min(earliestDay, today), tenYearsAgo);
+  } else {
+    start = today - known.days + 1;
+  }
+  return { preset: preset, start: start, end: today, label: known.label };
+}
+
+/** A "YYYY-MM-DD" option as a day number, or null when it is not a real date. */
+function parseInsightsDay_(value) {
+  if (typeof value !== "string") return null;
+  const day = parseIsoDay_(value.trim());
+  return day ? Date.UTC(day.year, day.month - 1, day.day) / 86400000 : null;
+}
+
+/** A day number written the South African way: "20/12/2026". */
+function dayNumberToDisplay_(dayNumber) {
+  const text = dayNumberToText_(dayNumber);
+  return text.slice(8, 10) + "/" + text.slice(5, 7) + "/" + text.slice(0, 4);
+}
+
+/** "Last 90 days (22/09/2026 to 20/12/2026)", for the Audit Log. */
+function describeInsightsRange_(range) {
+  const span = dayNumberToDisplay_(range.start) + " to " + dayNumberToDisplay_(range.end);
+  return range.preset === INSIGHTS.CUSTOM_PRESET
+    ? "custom range " + span
+    : range.label + " (" + span + ")";
+}
+
+/** The date_range block of both answers. */
+function insightsRangeForPage_(range) {
+  return {
+    preset: range.preset,
+    start_date: dayNumberToText_(range.start),
+    end_date: dayNumberToText_(range.end),
+    label: range.label,
+  };
+}
+
+/**
+ * Does the counting for both endpoints. It touches no Google service, so
+ * the offline tests can call it with made-up rows and any "today".
+ *
+ * Every count is kept as a "bucket" (see addToBucket_): the label, and the
+ * list of rows behind it. getInsightsData sends only the lengths of those
+ * lists; getInsightsDrilldown sends one list.
+ *
+ * @param {Object} data   readInsightsTabs_()'s answer.
+ * @param {Object} range  resolveInsightsRange_()'s answer.
+ * @param {number} today  Today's day number.
+ */
+function buildInsights_(data, range, today) {
+  const timeZone = data.timeZone;
+  const patientsById = {};
+  data.patients.forEach(function (p) {
+    const id = cleanText_(p.patient_id);
+    if (id) patientsById[id] = p;
+  });
+
+  // 1. Patient mix: active patients, as they are today.
+  const levels = {};
+  const causes = {};
+  const notRecorded = {};
+  data.patients.filter(isActive_).forEach(function (p) {
+    const side = cleanText_(p.amputation_side);
+    if (!side || side === NOT_RECORDED) addToBucket_(notRecorded, "side", p);
+
+    // A Bilateral patient has a level for each side. A patient is counted
+    // once under each level they have, so one with the same level on both
+    // sides counts once there.
+    const patientLevels = [cleanText_(p.amputation_level)];
+    if (side === BILATERAL) patientLevels.push(cleanText_(p.second_side_level));
+    let levelMissing = false;
+    const counted = {};
+    patientLevels.forEach(function (level) {
+      if (!level || level === NOT_RECORDED) {
+        levelMissing = true;
+      } else if (!counted[level]) {
+        counted[level] = true;
+        addToBucket_(levels, level, p);
+      }
+    });
+    if (levelMissing) addToBucket_(notRecorded, "level", p);
+
+    const cause = cleanText_(p.amputation_cause).toLowerCase();
+    if (!cause || cause === NOT_RECORDED.toLowerCase()) {
+      addToBucket_(notRecorded, "cause", p);
+    } else {
+      addToBucket_(causes, cause, p);
+    }
+  });
+
+  // 2. Device inventory. Status and type describe today; the reasons are
+  // limited to devices whose status changed inside the range.
+  const deviceTypes = {};
+  const deviceStatuses = {};
+  const reasons = {};
+  data.devices.forEach(function (d) {
+    const status = cleanText_(d.status) || NOT_RECORDED;
+    addToBucket_(deviceStatuses, status, d);
+    if (isDeviceInField_(d, data.devices, timeZone)) {
+      addToBucket_(deviceTypes, cleanText_(d.device_type) || NOT_RECORDED, d);
+    }
+    if (INSIGHTS.LEFT_SERVICE_STATUSES.indexOf(status) !== -1) {
+      const changed = toDayNumber_(d.status_change_date, timeZone);
+      const inRange =
+        changed === null
+          ? range.preset === INSIGHTS.ALL_TIME_PRESET
+          : changed >= range.start && changed <= range.end;
+      if (inRange) addToBucket_(reasons, cleanText_(d.status_reason) || NOT_RECORDED, d);
+    }
+  });
+
+  // 3. Operational health, one point per week.
+  const calls = [];
+  data.followups.forEach(function (f) {
+    const attempted = toDayNumber_(f.contact_attempted_date, timeZone);
+    if (attempted === null) return;
+    calls.push({
+      row: f,
+      attempted: attempted,
+      successful: cleanText_(f.contact_successful).toLowerCase() === "yes",
+    });
+  });
+  const planned = groupPlannedContacts_(data.followups, patientsById, timeZone);
+  const weeks = insightsWeeks_(range).map(function (week) {
+    return countInsightsWeek_(week, calls, planned);
+  });
+
+  return {
+    levels: levels,
+    causes: causes,
+    notRecorded: notRecorded,
+    deviceTypes: deviceTypes,
+    deviceStatuses: deviceStatuses,
+    reasons: reasons,
+    weeks: weeks,
+    today: today,
+  };
+}
+
+/**
+ * Gathers follow-up rows into planned contacts, for ACTIVE patients only,
+ * the same way the dashboard does (see the note above getDashboardData):
+ * rows with the same patient, follow-up type and scheduled date are one
+ * planned contact.
+ *
+ * closedDay is the first day a call on it reached the patient (a row with
+ * contact_successful "yes"), or null while nobody has been reached. A "yes"
+ * row with no contact_attempted_date counts as reached from the start,
+ * because the day is not known (-Infinity).
+ */
+function groupPlannedContacts_(followups, patientsById, timeZone) {
+  const planned = {};
+  const order = [];
+  followups.forEach(function (f) {
+    const patient = patientsById[cleanText_(f.patient_id)];
+    if (!patient || !isActive_(patient)) return;
+    const scheduled = toDayNumber_(f.scheduled_date, timeZone);
+    if (scheduled === null) return;
+    const key = plannedContactKey_(f, scheduled);
+    if (!planned[key]) {
+      planned[key] = { row: f, patient: patient, scheduled: scheduled, closedDay: null };
+      order.push(key);
+    }
+    if (cleanText_(f.contact_successful).toLowerCase() !== "yes") return;
+    const attempted = toDayNumber_(f.contact_attempted_date, timeZone);
+    const day = attempted === null ? -Infinity : attempted;
+    const item = planned[key];
+    if (item.closedDay === null || day < item.closedDay) item.closedDay = day;
+  });
+  return order.map(function (key) {
+    return planned[key];
+  });
+}
+
+/** The text that makes follow-up rows one planned contact (see buildDashboard_). */
+function plannedContactKey_(followup, scheduledDay) {
+  return [
+    cleanText_(followup.patient_id),
+    cleanText_(followup.followup_type).toLowerCase(),
+    scheduledDay,
+  ].join("|");
+}
+
+/**
+ * The weeks of a range, Monday to Sunday, cut to the range at both ends:
+ * [{ from, to }] as day numbers.
+ */
+function insightsWeeks_(range) {
+  const weeks = [];
+  // Day 0 (1 January 1970) was a Thursday, so (day + 3) mod 7 is 0 on a Monday.
+  let monday = range.start - ((((range.start + 3) % 7) + 7) % 7);
+  for (; monday <= range.end; monday += 7) {
+    weeks.push({ from: Math.max(monday, range.start), to: Math.min(monday + 6, range.end) });
+  }
+  return weeks;
+}
+
+/**
+ * The three weekly numbers for one week, each worked out as at the week's
+ * last day (week.to):
+ *  - success rate: calls in the 30 days up to that day (the dashboard's
+ *    rule), so the last point matches the dashboard tile
+ *  - overdue and critical: planned contacts more than 7 (or 21) days late
+ *    that day with nobody reached by then
+ *  - scheduled and completed: planned contacts due that week, and planned
+ *    contacts first reached that week
+ */
+function countInsightsWeek_(week, calls, planned) {
+  const windowStart = week.to - DASHBOARD.SUCCESS_RATE_WINDOW_DAYS;
+  const windowCalls = calls.filter(function (c) {
+    return c.attempted >= windowStart && c.attempted <= week.to;
+  });
+  const successes = windowCalls.filter(function (c) {
+    return c.successful;
+  }).length;
+
+  const overdue = [];
+  const critical = [];
+  const scheduled = [];
+  const completed = [];
+  planned.forEach(function (item) {
+    const openThen = item.closedDay === null || item.closedDay > week.to;
+    const daysLate = week.to - item.scheduled;
+    if (openThen && daysLate > DASHBOARD.OVERDUE_AFTER_DAYS) {
+      overdue.push(item);
+      if (daysLate > DASHBOARD.CRITICAL_AFTER_DAYS) critical.push(item);
+    }
+    if (item.scheduled >= week.from && item.scheduled <= week.to) scheduled.push(item);
+    if (item.closedDay !== null && item.closedDay >= week.from && item.closedDay <= week.to) {
+      completed.push(item);
+    }
+  });
+
+  return {
+    week_start: dayNumberToText_(week.from),
+    calls: windowCalls,
+    attempts: windowCalls.length,
+    successes: successes,
+    overdue: overdue,
+    critical: critical,
+    scheduled: scheduled,
+    completed: completed,
+  };
+}
+
+/**
+ * True for a device a patient is using now: Active, or Replacement needed
+ * with no replacement recorded yet. Its replacement is a later device of
+ * the same patient, type and side (the rule the patient page uses in
+ * isCurrentDevice, patient.js).
+ */
+function isDeviceInField_(device, devices, timeZone) {
+  const status = cleanText_(device.status);
+  if (INSIGHTS.IN_FIELD_STATUSES.indexOf(status) === -1) return false;
+  if (status === "Active") return true;
+  return !devices.some(function (other) {
+    return (
+      other !== device &&
+      cleanText_(other.patient_id) === cleanText_(device.patient_id) &&
+      cleanText_(other.device_type) === cleanText_(device.device_type) &&
+      cleanText_(other.side) === cleanText_(device.side) &&
+      isFittedLater_(other, device, timeZone)
+    );
+  });
+}
+
+/** True when device a was fitted after b, or on the same day and recorded after it. */
+function isFittedLater_(a, b, timeZone) {
+  const aDay = toDayNumber_(a.fitted_date, timeZone);
+  const bDay = toDayNumber_(b.fitted_date, timeZone);
+  if (aDay !== bDay) return (aDay === null ? -Infinity : aDay) > (bDay === null ? -Infinity : bDay);
+  return momentOf_(a.created_at) > momentOf_(b.created_at);
+}
+
+/** A date cell or timestamp text as milliseconds, or 0 when it is neither. */
+function momentOf_(value) {
+  if (isDate_(value)) return value.getTime();
+  const parsed = Date.parse(cleanText_(value));
+  return isNaN(parsed) ? 0 : parsed;
+}
+
+/** Adds one row to the bucket called key, making the bucket the first time. */
+function addToBucket_(buckets, key, row) {
+  if (!buckets[key]) buckets[key] = [];
+  buckets[key].push(row);
+}
+
+/**
+ * The buckets as chart bars: [{ <labelField>: key, count }], biggest first,
+ * and A to Z among equal counts so the order never jumps between loads.
+ */
+function bucketCounts_(buckets, labelField) {
+  return Object.keys(buckets)
+    .map(function (key) {
+      const bar = {};
+      bar[labelField] = key;
+      bar.count = buckets[key].length;
+      return bar;
+    })
+    .sort(function (a, b) {
+      if (a.count !== b.count) return b.count - a.count;
+      return a[labelField] < b[labelField] ? -1 : a[labelField] > b[labelField] ? 1 : 0;
+    });
+}
+
+/** getInsightsData's answer: counts only, no rows. */
+function summariseInsights_(built, range, data) {
+  const notRecordedCounts = {};
+  INSIGHTS_NOT_RECORDED_KEYS.forEach(function (key) {
+    notRecordedCounts[key] = (built.notRecorded[key] || []).length;
+  });
+  return {
+    ok: true,
+    date_range: insightsRangeForPage_(range),
+    patient_mix: {
+      amputation_level_counts: bucketCounts_(built.levels, "level"),
+      amputation_cause_counts: bucketCounts_(built.causes, "cause"),
+      not_recorded_counts: notRecordedCounts,
+    },
+    device_inventory: {
+      device_type_counts: bucketCounts_(built.deviceTypes, "type"),
+      device_status_counts: bucketCounts_(built.deviceStatuses, "status"),
+      abandonment_reason_counts: bucketCounts_(built.reasons, "reason"),
+    },
+    operational_health: {
+      contact_success_rate_timeline: built.weeks.map(function (w) {
+        return {
+          week_start: w.week_start,
+          rate_percent: w.attempts === 0 ? null : Math.round((w.successes / w.attempts) * 100),
+          attempts: w.attempts,
+          successes: w.successes,
+        };
+      }),
+      overdue_timeline: built.weeks.map(function (w) {
+        return {
+          week_start: w.week_start,
+          overdue_count: w.overdue.length,
+          critical_count: w.critical.length,
+        };
+      }),
+      followup_volume: built.weeks.map(function (w) {
+        return {
+          week_start: w.week_start,
+          scheduled: w.scheduled.length,
+          completed: w.completed.length,
+        };
+      }),
+    },
+    rows_aggregated: {
+      patients: data.patients.length,
+      followups: data.followups.length,
+      devices: data.devices.length,
+    },
+    devices_tab_missing: data.devicesTabMissing,
+    generated_at: null, // getInsightsData fills this in
+  };
+}
+
+/**
+ * The rows behind one bar: { kind, members }. A key that matches no bar
+ * gives an empty list (the bar may have gone since the page loaded).
+ * The segment must already have passed checkInsightsSegment_.
+ */
+function findInsightsSegment_(built, chart, key, series) {
+  const weekly = function () {
+    return built.weeks.filter(function (w) {
+      return w.week_start === key;
+    })[0];
+  };
+  if (chart === "amputation_level") return { kind: "patients", members: built.levels[key] || [] };
+  if (chart === "amputation_cause") {
+    return { kind: "patients", members: built.causes[key.toLowerCase()] || [] };
+  }
+  if (chart === "not_recorded") return { kind: "patients", members: built.notRecorded[key] || [] };
+  if (chart === "device_type") return { kind: "devices", members: built.deviceTypes[key] || [] };
+  if (chart === "device_status") {
+    return { kind: "devices", members: built.deviceStatuses[key] || [] };
+  }
+  if (chart === "abandonment_reason") return { kind: "devices", members: built.reasons[key] || [] };
+  const week = weekly();
+  if (chart === "contact_success") return { kind: "calls", members: week ? week.calls : [] };
+  // overdue (overdue or critical) and followup_volume (scheduled or completed)
+  return { kind: "followups", members: week ? week[series] : [] };
+}
+
+/**
+ * Turns the rows behind a bar into the drill-down list: who the patient is
+ * (name, phone, practitioner, status) plus what that kind of row is about.
+ * Sorted A to Z by name. Dates are "YYYY-MM-DD".
+ */
+function insightsDrilldownRows_(kind, members, data) {
+  const timeZone = data.timeZone;
+  const patientsById = {};
+  data.patients.forEach(function (p) {
+    const id = cleanText_(p.patient_id);
+    if (id) patientsById[id] = p;
+  });
+  const day = function (value) {
+    const n = toDayNumber_(value, timeZone);
+    return n === null ? "" : dayNumberToText_(n);
+  };
+  const who = function (patientId, patient) {
+    return {
+      patient_id: cleanText_(patientId),
+      full_name: patient ? cleanText_(patient.full_name) : "Unknown patient",
+      primary_phone: patient ? cleanText_(patient.primary_phone) : "",
+      assigned_practitioner: patient ? cleanText_(patient.assigned_practitioner) : "",
+      patient_status: patient ? cleanText_(patient.status) : "",
+    };
+  };
+
+  const rows = members.map(function (m) {
+    if (kind === "patients") return who(m.patient_id, m);
+    if (kind === "devices") {
+      return Object.assign(who(m.patient_id, patientsById[cleanText_(m.patient_id)]), {
+        device_id: cleanText_(m.device_id),
+        device_type: cleanText_(m.device_type),
+        side: cleanText_(m.side),
+        device_status: cleanText_(m.status),
+        status_reason: cleanText_(m.status_reason),
+        fitted_date: day(m.fitted_date),
+        status_change_date: day(m.status_change_date),
+      });
+    }
+    if (kind === "calls") {
+      return Object.assign(who(m.row.patient_id, patientsById[cleanText_(m.row.patient_id)]), {
+        followup_type: cleanText_(m.row.followup_type),
+        contact_attempted_date: dayNumberToText_(m.attempted),
+        contact_successful: cleanText_(m.row.contact_successful).toLowerCase(),
+      });
+    }
+    // followups: one planned contact
+    return Object.assign(who(m.row.patient_id, m.patient), {
+      followup_type: cleanText_(m.row.followup_type),
+      scheduled_date: dayNumberToText_(m.scheduled),
+      reached_date:
+        m.closedDay === null || m.closedDay === -Infinity ? "" : dayNumberToText_(m.closedDay),
+    });
+  });
+  rows.sort(function (a, b) {
+    const nameA = a.full_name.toLowerCase();
+    const nameB = b.full_name.toLowerCase();
+    if (nameA !== nameB) return nameA < nameB ? -1 : 1;
+    return a.patient_id < b.patient_id ? -1 : a.patient_id > b.patient_id ? 1 : 0;
+  });
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
 // 5. Who may use the web app
 // ---------------------------------------------------------------------------
 // How sign-in works, step by step:
@@ -2757,6 +3574,18 @@ function handleRequest_(body) {
       data.signed_in_as = access.email;
       return data;
     }
+    if (request.action === "getInsights") {
+      // getInsightsData writes its own view_insights Audit Log row before
+      // it answers (its answer holds counts only, no names).
+      const insights = getInsightsData(request.options, access.email);
+      if (insights.ok) insights.signed_in_as = access.email;
+      return insights;
+    }
+    if (request.action === "getInsightsDrilldown") {
+      // Holds names and phone numbers: logged as view_insights_drilldown
+      // inside getInsightsDrilldown, before the list comes back.
+      return getInsightsDrilldown(request.options, request.segment, access.email);
+    }
     if (request.action === "addFollowup") {
       return addFollowup(request.followup, access.email);
     }
@@ -2787,7 +3616,8 @@ function handleRequest_(body) {
     }
     return refusal_(
       "bad_request",
-      'Unknown action. Use "getDashboard", "addPatient", "addFollowup", "getPatient", ' +
+      'Unknown action. Use "getDashboard", "getInsights", "getInsightsDrilldown", "addPatient", ' +
+        '"addFollowup", "getPatient", ' +
         '"updatePatient", "updateFollowup", "logAgainstFollowup", "addDevice" or "updateDevice".'
     );
   } catch (err) {
@@ -3669,6 +4499,17 @@ function testAddFollowup() {
  */
 function testGetDashboardData() {
   const result = getDashboardData();
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+/**
+ * Run this from the Apps Script editor to see the Insights page numbers for
+ * the last 90 days. Like opening the page, it writes one view_insights row
+ * to the Audit Log, in the owner's name.
+ */
+function testGetInsightsData() {
+  const result = getInsightsData({ preset: "last_90_days" });
   Logger.log(JSON.stringify(result, null, 2));
   return result;
 }
