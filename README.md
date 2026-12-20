@@ -137,6 +137,15 @@ Built so far:
   panel shows who logged the contact, and an edit never changes that: the
   backend keeps `completed_by` and `completed_at` with whoever had the
   contact, and the Audit Log records who edited. 193 offline tests in all.
+- Amputation side and level, and device tracking (Session 13): the old
+  single amputation level is split into Side (Left, Right, Bilateral, Not
+  recorded), Level and, for a bilateral patient, Second side level, with a
+  one-off migration that keeps the old values. A new Devices tab records
+  every prosthesis, walker, crutches or wheelchair a patient is given, and
+  the patient page shows the current device as a card (with days in
+  service), the device history with status badges, an **Add device** form
+  and a **Change status** panel. Who fitted a device can never be changed
+  by an edit. 218 offline tests in all.
 
 The full V1 plan is in the
 [V1 build spec](https://claude.ai/artifact/Fm5Bq1CFFaVpWYRzLkySze).

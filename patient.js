@@ -9,7 +9,10 @@
  * The page asks the web app for that patient (the getPatient action in
  * backend/Code.gs) and shows, from top to bottom:
  *   summary card       name, status, phone, next of kin
- *   patient details    every other column of the Patients tab, in groups
+ *   patient details    every other column of the Patients tab, in groups. The
+ *                      Amputation and fitting group starts with a one-line
+ *                      summary ("Right transfemoral (above knee)"), and the
+ *                      Devices group lists the patient's devices
  *   banner             "No upcoming follow-ups scheduled", when an active patient has none
  *   follow-up history  every follow-up for this patient, newest first
  *   add a follow-up    a small form that saves through the addFollowup action,
@@ -34,6 +37,9 @@
  *                             pain, skin, action needed), shown once someone was reached
  *   editing a follow-up       openFollowupEditor() shows the panel, saveFollowupEdit() saves it
  *   upcoming banner           updateUpcomingBanner() shows or hides the warning
+ *   devices                   renderDevices() draws the current device cards and the
+ *                             history; openDeviceEditor() changes a status (updateDevice);
+ *                             openDeviceForm() adds a device (addDevice)
  *   adding a follow-up        the form at the bottom, saveNewFollowup() saves it,
  *                             after checking for a planned follow-up it would repeat
  *
@@ -54,9 +60,36 @@
 // ---------------------------------------------------------------------------
 // 1. Settings and the list of fields
 // ---------------------------------------------------------------------------
-// The dropdown values. They MUST match PATIENT_CHOICES and FOLLOWUP_CHOICES in
-// backend/Code.gs (which match the Sheet's own dropdowns): the server refuses
-// anything else. Each entry is [value saved in the Sheet, label on screen].
+// The amputation levels, for the patient's three amputation fields and a
+// device's level. They MUST match AMPUTATION_LEVELS in backend/Code.gs.
+const AMPUTATION_LEVELS = [
+  "Transfemoral (above knee)",
+  "Through knee / Knee disarticulation",
+  "Transtibial (below knee)",
+  "Syme's / Ankle disarticulation",
+  "Hip disarticulation",
+  "Hemipelvectomy",
+  "Transradial (below elbow)",
+  "Transhumeral (above elbow)",
+  "Shoulder disarticulation",
+  "Other",
+  "Not recorded",
+];
+
+// The amputation side that has a second level (see second_side_level), and
+// the answer for "not known yet".
+const BILATERAL = "Bilateral";
+const NOT_RECORDED = "Not recorded";
+
+/** A dropdown list whose saved values are their labels: [[text, text], ...]. */
+function sameText(values) {
+  return values.map((value) => [value, value]);
+}
+
+// The dropdown values. They MUST match PATIENT_CHOICES, AMPUTATION_CHOICES and
+// FOLLOWUP_CHOICES in backend/Code.gs (which match the Sheet's own dropdowns):
+// the server refuses anything else. Each entry is [value saved in the Sheet,
+// label on screen].
 const CHOICES = {
   gender: [
     ["female", "Female"],
@@ -64,13 +97,11 @@ const CHOICES = {
     ["other", "Other"],
     ["prefer not to say", "Prefer not to say"],
   ],
-  amputation_level: [
-    ["transtibial", "Transtibial (below knee)"],
-    ["transfemoral", "Transfemoral (above knee)"],
-    ["bilateral", "Bilateral (both legs)"],
-    ["upper limb", "Upper limb"],
-    ["other", "Other"],
-  ],
+  // The amputation fields (Session 13) save their label as the value, so
+  // each entry is the same text twice. See sameText() below.
+  amputation_side: sameText(["Left", "Right", "Bilateral", "Not recorded"]),
+  amputation_level: sameText(AMPUTATION_LEVELS),
+  second_side_level: sameText(AMPUTATION_LEVELS),
   amputation_cause: [
     ["diabetes", "Diabetes"],
     ["trauma", "Trauma"],
@@ -189,8 +220,17 @@ const FIELDS = {
   distance_to_clinic_km: { label: "Distance to clinic", type: "number" },
   assigned_practitioner: { label: "Assigned practitioner", type: "text" },
   amputation_date: { label: "Amputation date", type: "date" },
-  amputation_level: { label: "Amputation level", type: "choice" },
+  // These three have "Not recorded" as a value of their own, so their
+  // dropdowns get no extra empty choice (ownBlank). For a Bilateral patient
+  // the two levels show which side they are for: see fieldLabel().
+  amputation_side: { label: "Side", type: "choice", ownBlank: true },
+  amputation_level: { label: "Amputation level", type: "choice", ownBlank: true },
+  second_side_level: { label: "Second side level", type: "choice", ownBlank: true },
   amputation_cause: { label: "Amputation cause", type: "choice" },
+  // The single value from before the Session 13 split, kept for the record.
+  // Shown only when it holds something, so a nurse filling in a "Not
+  // recorded" side can see what was written before.
+  amputation_level_legacy: { label: "Recorded before the split", type: "readonly" },
   assessment_date: { label: "Assessment date", type: "date" },
   fitting_date: { label: "Fitting date", type: "date" },
   consent_signed: { label: "Consent signed", type: "choice" },
@@ -202,11 +242,62 @@ const FIELDS = {
   patient_id: { label: "Record ID", type: "readonly" },
 };
 
+// The Devices tab's dropdown values (Session 13). They MUST match
+// DEVICE_CHOICES in backend/Code.gs. Values are saved as shown.
+const DEVICE_CHOICES = {
+  device_type: ["Prosthetic leg", "Prosthetic arm", "Walker", "Crutches", "Wheelchair", "Other"],
+  side: ["Left", "Right", "Bilateral set", "Not applicable"],
+  level: AMPUTATION_LEVELS.concat(["Not applicable"]),
+  construction: ["Modular", "Exoskeletal", "Not recorded"],
+  status: [
+    "Active",
+    "Replacement needed",
+    "Abandoned",
+    "Recovered for recycling",
+    "Decommissioned",
+  ],
+  status_reason: [
+    "Socket no longer fits",
+    "Damaged components",
+    "Outgrew device",
+    "Residual limb volume changed",
+    "Skin damage or pain",
+    "Patient deceased",
+    "Not repairable",
+    "Other",
+    "Not applicable",
+  ],
+};
+
+// The device types whose side and level follow the patient's amputation.
+// Every other type starts as Not applicable.
+const PROSTHETIC_TYPES = ["Prosthetic leg", "Prosthetic arm"];
+const NOT_APPLICABLE = "Not applicable";
+
+// The status of a device in use. Active devices get a card; so does a
+// device marked REPLACEMENT_NEEDED until its replacement is added (see
+// isCurrentDevice). All others are in the Previous devices history.
+const ACTIVE_DEVICE = "Active";
+const REPLACEMENT_NEEDED = "Replacement needed";
+
+// The badge colour for each device status. The class names match the
+// .badge-device-... rules in style.css.
+const DEVICE_STATUS_BADGES = {
+  Active: "badge-device-active", // Eucalyptus
+  "Replacement needed": "badge-device-replacement", // Sunshine
+  Abandoned: "badge-device-abandoned", // Critical Red
+  "Recovered for recycling": "badge-device-recovered", // Deep Atlantic
+  Decommissioned: "badge-device-decommissioned", // muted grey
+};
+
 // The fields under the name on the summary card.
 const SUMMARY_CONTACT_FIELDS = ["primary_phone", "next_of_kin_name", "next_of_kin_phone"];
 
 // The patient details section, in groups. Together with the summary card
-// (name, status, phone and next of kin) this shows all 24 columns.
+// (name, status, phone and next of kin) this shows all 27 columns. The
+// Devices group (devices: true) is the patient's devices from the Devices
+// tab, drawn by renderDevices(); it takes the full width, between
+// Amputation and fitting (with Consent beside it) and Record.
 const DETAIL_GROUPS = [
   {
     title: "Personal",
@@ -215,15 +306,21 @@ const DETAIL_GROUPS = [
   { title: "Care", fields: ["nearest_clinic", "distance_to_clinic_km", "assigned_practitioner"] },
   {
     title: "Amputation and fitting",
+    // The summary line ("Right transfemoral (above knee)") goes above these.
+    summary: true,
     fields: [
       "amputation_date",
+      "amputation_side",
       "amputation_level",
+      "second_side_level",
       "amputation_cause",
       "assessment_date",
       "fitting_date",
+      "amputation_level_legacy",
     ],
   },
   { title: "Consent", fields: ["consent_signed", "consent_signed_date", "consent_document_link"] },
+  { title: "Devices", devices: true },
   { title: "Record", fields: ["created_at", "created_by", "updated_at", "patient_id"] },
 ];
 
@@ -265,6 +362,17 @@ let patient = null;
 // saved from this page is shown as logged by them until the record reloads.
 let signedInEmail = "";
 
+// The emails the Add device form's "Fitted by" dropdown offers: the active
+// staff, as getPatient reported them.
+let staffEmails = [];
+
+// True when getPatient said the Sheet has no Devices tab yet (the backend
+// is on v11 but setupDevicesTab has not been run).
+let devicesTabMissing = false;
+
+// The line above the amputation fields (see describeAmputation). Set by renderPatient().
+let amputationSummary = null;
+
 // The id from the page address, or "" when there is none.
 const patientId = readPatientId();
 
@@ -304,6 +412,18 @@ let formClinical = null;
 //   saving    true while the change is being sent
 let followupEditor = null;
 
+// The Devices group on the page. Set by renderPatient().
+let devicesSection = null;
+
+// The Add device form while it is open, or null. Only one at a time.
+let deviceForm = null;
+
+// The device status panel while it is open, or null. Only one at a time.
+let deviceEditor = null;
+
+// Gives each status panel its own ids.
+let deviceEditorCount = 0;
+
 // ---------------------------------------------------------------------------
 // 2. Start up
 // ---------------------------------------------------------------------------
@@ -318,6 +438,14 @@ document.addEventListener("keydown", (event) => {
   // field editor.
   if (followupEditor && followupEditor.element.contains(document.activeElement)) {
     closeFollowupEditor(true);
+    return;
+  }
+  if (deviceEditor && deviceEditor.element.contains(document.activeElement)) {
+    closeDeviceEditor(true);
+    return;
+  }
+  if (deviceForm && deviceForm.element.contains(document.activeElement)) {
+    closeDeviceForm(true);
     return;
   }
   if (editing && !editing.saving) closeEditor(true);
@@ -345,6 +473,8 @@ async function loadPatient() {
   try {
     const data = await postToServer({ action: "getPatient", patient_id: patientId });
     signedInEmail = data.signed_in_as || "";
+    staffEmails = data.staff_emails || [];
+    devicesTabMissing = Boolean(data.devices_tab_missing);
     renderPatient(data.patient);
     showAccount(data.signed_in_as);
     showState("ready");
@@ -366,6 +496,11 @@ function clearPatient() {
   patient = null;
   editing = null;
   followupEditor = null;
+  deviceForm = null;
+  deviceEditor = null;
+  devicesSection = null;
+  amputationSummary = null;
+  staffEmails = [];
   document.getElementById("patient-name").textContent = "";
   fieldContainers.forEach((container, field) => {
     if (field === "full_name") {
@@ -413,6 +548,20 @@ function renderPatient(data) {
     const heading = document.createElement("h3");
     heading.className = "detail-group-title";
     heading.textContent = group.title;
+    section.appendChild(heading);
+    grid.appendChild(section);
+    if (group.devices) {
+      // Filled by renderDevices() below.
+      section.classList.add("devices-group");
+      devicesSection = section;
+      return;
+    }
+    if (group.summary) {
+      // Filled by updateAmputationSummary() from renderAllFields().
+      amputationSummary = document.createElement("p");
+      amputationSummary.className = "amputation-summary";
+      section.appendChild(amputationSummary);
+    }
     const list = document.createElement("dl");
     list.className = "field-list";
     group.fields.forEach((field) => {
@@ -422,11 +571,11 @@ function renderPatient(data) {
       list.appendChild(container);
       fieldContainers.set(field, container);
     });
-    section.append(heading, list);
-    grid.appendChild(section);
+    section.appendChild(list);
   });
 
   renderAllFields();
+  renderDevices();
   renderTimeline();
   document.getElementById("last-updated").textContent =
     "Last updated: " + formatTimestamp(new Date());
@@ -451,6 +600,7 @@ function renderAllFields() {
       renderField(container, field);
     }
   });
+  updateAmputationSummary();
   updateUpcomingBanner(); // a status change can show or hide it
 }
 
@@ -459,10 +609,14 @@ function renderAllFields() {
  * fields staff may change. container is the field's box (a .field div).
  */
 function renderField(container, field) {
-  const info = FIELDS[field];
+  // Second side level only means something for a Bilateral patient, and the
+  // value from before the split only when there was one.
+  container.hidden =
+    (field === "second_side_level" && !isBilateral()) ||
+    (field === "amputation_level_legacy" && !patient[field]);
   const label = document.createElement("dt");
   label.className = "field-label";
-  label.textContent = info.label;
+  label.textContent = fieldLabel(field);
   const value = document.createElement("dd");
   value.className = "field-body";
   const shown = document.createElement("span");
@@ -471,6 +625,55 @@ function renderField(container, field) {
   value.appendChild(shown);
   if (isEditable(field)) value.appendChild(makeEditButton(field));
   container.replaceChildren(label, value);
+}
+
+/**
+ * A field's label. For a Bilateral patient the two levels say which side
+ * they are for: the server keeps the right side in amputation_level and the
+ * left in second_side_level (see AMPUTATION_CHOICES in backend/Code.gs).
+ */
+function fieldLabel(field) {
+  if (isBilateral() && field === "amputation_level") return "Amputation level (right side)";
+  if (isBilateral() && field === "second_side_level") return "Second side level (left side)";
+  return FIELDS[field].label;
+}
+
+/** True when the patient's amputation side is Bilateral. */
+function isBilateral() {
+  return Boolean(patient) && patient.amputation_side === BILATERAL;
+}
+
+/** Puts the one-line amputation summary above the Amputation and fitting fields. */
+function updateAmputationSummary() {
+  if (amputationSummary) amputationSummary.textContent = describeAmputation(patient);
+}
+
+/**
+ * The patient's amputation in a few words, from the three amputation fields:
+ *   "Right transfemoral (above knee)"
+ *   "Bilateral: Right transfemoral, Left transtibial"
+ *   "Transtibial (below knee), side not recorded"
+ *   "Not recorded"
+ */
+function describeAmputation(data) {
+  const known = (value) => Boolean(value) && value !== NOT_RECORDED;
+  // "Transfemoral (above knee)" becomes "transfemoral (above knee)", but a
+  // name (Syme's) keeps its capital.
+  const lower = (text) =>
+    /^Syme/.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);
+  // The short form drops the part in brackets: "transfemoral".
+  const short = (text) => lower(text.replace(/\s*\(.*\)$/, ""));
+  const side = data.amputation_side;
+  const level = data.amputation_level;
+  if (side === BILATERAL) {
+    const right = known(level) ? short(level) : "level not recorded";
+    const left = known(data.second_side_level)
+      ? short(data.second_side_level)
+      : "level not recorded";
+    return "Bilateral: Right " + right + ", Left " + left;
+  }
+  if (known(side)) return known(level) ? side + " " + lower(level) : side + ", level not recorded";
+  return known(level) ? level + ", side not recorded" : NOT_RECORDED;
 }
 
 /** True for the fields staff may change (not the ones the server fills in). */
@@ -549,7 +752,7 @@ function makePatientStatusBadge(status) {
  */
 function makeEditButton(field, label) {
   const button = makeActionButton(label || "Edit", "edit-button");
-  button.setAttribute("aria-label", label || "Edit " + FIELDS[field].label.toLowerCase());
+  button.setAttribute("aria-label", label || "Edit " + fieldLabel(field).toLowerCase());
   button.addEventListener("click", () => openEditor(field));
   return button;
 }
@@ -560,18 +763,17 @@ function openEditor(field) {
   closeEditor(false);
   const container = fieldContainers.get(field);
 
-  const info = FIELDS[field];
   const editor = document.createElement("div");
   editor.className = "field-editor";
   editor.setAttribute("role", "group");
-  editor.setAttribute("aria-label", "Edit " + info.label.toLowerCase());
+  editor.setAttribute("aria-label", "Edit " + fieldLabel(field).toLowerCase());
 
   const inputId = "edit-" + field;
   const errorId = inputId + "-error";
   const label = document.createElement("label");
   label.className = "field-editor-label";
   label.htmlFor = inputId;
-  label.textContent = info.label;
+  label.textContent = fieldLabel(field);
 
   const control = makeEditorControl(field, inputId, errorId);
   const error = document.createElement("p");
@@ -624,8 +826,8 @@ function makeEditorControl(field, inputId, errorId) {
     select.className = "input";
     select.id = inputId;
     select.setAttribute("aria-describedby", errorId);
-    fillSelect(select, CHOICES[field], info.required ? null : "Not recorded");
-    select.value = String(current);
+    fillSelect(select, CHOICES[field], info.required || info.ownBlank ? null : NOT_RECORDED);
+    select.value = String(current) || (info.ownBlank ? NOT_RECORDED : "");
     return { element: select, input: select, read: () => ({ value: select.value }) };
   }
 
@@ -745,15 +947,16 @@ async function saveEdit() {
 
   state.saving = false;
   editing = null;
-  const label = FIELDS[field].label;
+  const label = fieldLabel(field);
   if (answer.changed_fields && answer.changed_fields.length === 0) {
     showToast("Nothing changed: " + label + " already had that value.", "success");
   } else {
     showToast("Saved: " + label + ".", "success");
   }
-  // Show what the server now holds, including the new "Last changed" time.
-  const followups = patient.followups;
-  patient = Object.assign({}, patient, answer.patient, { followups });
+  // Show what the server now holds, including the new "Last changed" time
+  // (and a second side level the server cleared after a side change).
+  const { followups, devices } = patient;
+  patient = Object.assign({}, patient, answer.patient, { followups, devices });
   renderAllFields();
   focusEditButton(field);
 }
@@ -1453,6 +1656,684 @@ async function saveFollowupEdit() {
     document.getElementById("timeline").querySelectorAll(".followup-edit-button")
   ).find((b) => b.dataset.followupId === id);
   if (button) button.focus();
+}
+
+// ---------------------------------------------------------------------------
+// 6c. Devices
+// ---------------------------------------------------------------------------
+// The Devices group shows the patient's rows from the Devices tab (getPatient
+// sends them as patient.devices, newest fitted first):
+//
+//   Devices                                        [Add device]
+//   (the Add device form, while open)
+//   +-- Prosthetic leg                     Active -----------+
+//   |  Side, Level, Construction, Fitted, Days in service,   |
+//   |  Fitted by                             [Change status] |
+//   +--------------------------------------------------------+
+//   Previous devices
+//   o 04 Mar 2025  Prosthetic leg          Replacement needed
+//     ...                                                [Edit]
+//
+// Every Active device gets a card (a bilateral patient can have two), and
+// so does a device marked Replacement needed until its replacement is
+// added, because the patient is still wearing it. All the others are the
+// history. Change status and Edit open the same small
+// panel (status, reason and the date it changed), which saves only what
+// changed through the updateDevice action. Add device saves through
+// addDevice. Who fitted a device can't be changed here, or on the server.
+
+/** Draws the Devices group: the Add device button, the current device cards, then the history. */
+function renderDevices(newDeviceId) {
+  const section = devicesSection;
+  if (!section || !patient) return;
+  deviceForm = null;
+  deviceEditor = null;
+  const devices = patient.devices || [];
+
+  const heading = document.createElement("h3");
+  heading.className = "detail-group-title";
+  heading.textContent = "Devices";
+  const add = makeActionButton("Add device", "button-primary add-device-button");
+  add.addEventListener("click", () => openDeviceForm());
+  const header = document.createElement("div");
+  header.className = "devices-header";
+  header.append(heading, add);
+  const formSlot = document.createElement("div");
+  formSlot.className = "device-form-slot";
+
+  const parts = [header, formSlot];
+  if (devicesTabMissing) {
+    // The backend is on v11 but setupDevicesTab has not been run yet.
+    add.hidden = true;
+    parts.push(
+      makeEmptyMessage("Devices can't be recorded yet: the Devices tab is not set up in the Sheet.")
+    );
+    section.replaceChildren(...parts);
+    return;
+  }
+
+  const current = devices.filter((d) => isCurrentDevice(d, devices));
+  const previous = devices.filter((d) => !isCurrentDevice(d, devices));
+  const cards = document.createElement("div");
+  cards.className = "current-devices";
+  if (current.length === 0) {
+    cards.appendChild(makeEmptyMessage("No current device recorded."));
+  }
+  current.forEach((device) => cards.appendChild(markNew(makeDeviceCard(device), newDeviceId)));
+
+  const subtitle = document.createElement("h4");
+  subtitle.className = "devices-subtitle";
+  subtitle.textContent = "Previous devices";
+  const history = document.createElement("ol");
+  history.className = "timeline device-timeline";
+  previous.forEach((device) => history.appendChild(markNew(makeDeviceItem(device), newDeviceId)));
+  parts.push(cards, subtitle, previous.length ? history : makeEmptyMessage("No previous devices."));
+  section.replaceChildren(...parts);
+}
+
+/**
+ * True for a device the patient is using now, which gets a card: an Active
+ * device, or one marked Replacement needed whose replacement has not been
+ * added yet. Its replacement is a device of the same type and side fitted
+ * after it (or on the same day and recorded after it), whatever that
+ * device's own status.
+ */
+function isCurrentDevice(device, devices) {
+  if (device.status === ACTIVE_DEVICE) return true;
+  if (device.status !== REPLACEMENT_NEEDED) return false;
+  return !devices.some(
+    (other) =>
+      other !== device &&
+      other.device_type === device.device_type &&
+      other.side === device.side &&
+      isFittedLater(other, device)
+  );
+}
+
+/** True when device a was fitted after b, or on the same day and recorded after it. */
+function isFittedLater(a, b) {
+  const aDay = String(a.fitted_date || "");
+  const bDay = String(b.fitted_date || "");
+  if (aDay !== bDay) return aDay > bDay; // "YYYY-MM-DD" text sorts in date order
+  return String(a.created_at || "") > String(b.created_at || "");
+}
+
+/** A short grey line, for example "No previous devices." */
+function makeEmptyMessage(text) {
+  const message = document.createElement("p");
+  message.className = "empty-message";
+  message.textContent = text;
+  return message;
+}
+
+/** Highlights a device just added or changed, for a moment. */
+function markNew(element, newDeviceId) {
+  if (newDeviceId && element.dataset.deviceId === newDeviceId) {
+    element.classList.add("is-new");
+    setTimeout(() => element.classList.remove("is-new"), NEW_ITEM_HIGHLIGHT_MS);
+  }
+  return element;
+}
+
+/** Words that say which device is meant, for example "Prosthetic leg fitted 4 Nov 2026". */
+function describeDevice(device) {
+  return (
+    (device.device_type || "Device") + " fitted " + (formatDate(device.fitted_date) || "on no date")
+  );
+}
+
+/** The coloured badge for a device's status (see DEVICE_STATUS_BADGES). */
+function makeDeviceBadge(status) {
+  const badge = document.createElement("span");
+  badge.className = "badge " + (DEVICE_STATUS_BADGES[status] || "badge-device-decommissioned");
+  badge.textContent = status || "No status";
+  badge.setAttribute("role", "img");
+  badge.setAttribute("aria-label", "Device status: " + (status || "No status"));
+  return badge;
+}
+
+/** How long an Active device has been in use: "45 days", from its fitted date to today. */
+function daysInService(device) {
+  const days = daysBetween(device.fitted_date, todayInSouthAfrica());
+  if (days === null) return "";
+  return days < 0 ? "Not fitted yet" : plural(days, "day");
+}
+
+/** The highlighted card for one Active device. */
+function makeDeviceCard(device) {
+  const card = document.createElement("article");
+  card.className = "device-card";
+  card.dataset.deviceId = device.device_id || "";
+  card.setAttribute("aria-label", "Current device: " + describeDevice(device));
+  if (device.status === REPLACEMENT_NEEDED) {
+    // A Sunshine strip across the top: the device is still being worn, but
+    // a new one is due. It goes once the replacement is added.
+    card.classList.add("device-card-replacement");
+    const strip = document.createElement("p");
+    strip.className = "device-card-strip";
+    strip.textContent =
+      "Replacement needed" +
+      (device.status_reason && device.status_reason !== NOT_APPLICABLE
+        ? ": " + device.status_reason.toLowerCase()
+        : "") +
+      ". Still being worn until the new device is fitted.";
+    card.appendChild(strip);
+  }
+  const top = document.createElement("div");
+  top.className = "device-card-top";
+  const title = document.createElement("p");
+  title.className = "device-card-title";
+  title.textContent = device.device_type || "Device";
+  top.append(title, makeDeviceBadge(device.status));
+
+  const facts = document.createElement("dl");
+  facts.className = "timeline-details device-facts";
+  [
+    ["Side", device.side],
+    ["Level", device.level],
+    ["Construction", device.construction],
+    ["Fitted", formatDate(device.fitted_date)],
+    ["Days in service", daysInService(device)],
+    ["Fitted by", device.fitted_by],
+  ].forEach(([label, value]) => facts.appendChild(makeDetailPair(label, value)));
+  card.append(top, facts);
+  if (device.notes) card.appendChild(makeDeviceNotes(device.notes));
+  if (device.device_id) {
+    card.appendChild(makeDeviceEditButton(device, "Change status", "Change status, "));
+  }
+  return card;
+}
+
+/** One device in the Previous devices history. */
+function makeDeviceItem(device) {
+  const item = document.createElement("li");
+  item.className = "timeline-item device-item";
+  item.dataset.deviceId = device.device_id || "";
+  const when = document.createElement("p");
+  when.className = "timeline-date";
+  when.textContent = formatDate(device.fitted_date) || "No date";
+  const type = document.createElement("p");
+  type.className = "timeline-type";
+  type.textContent = device.device_type || "Device";
+  const heading = document.createElement("div");
+  heading.className = "timeline-heading";
+  heading.append(when, type);
+  const top = document.createElement("div");
+  top.className = "timeline-top";
+  top.append(heading, makeDeviceBadge(device.status));
+
+  const details = document.createElement("dl");
+  details.className = "timeline-details";
+  [
+    ["Side", device.side],
+    ["Level", device.level],
+    ["Construction", device.construction],
+    ["Fitted by", device.fitted_by],
+    ["Reason", device.status_reason],
+    ["Status changed", formatDate(device.status_change_date)],
+  ].forEach(([label, value]) => details.appendChild(makeDetailPair(label, value)));
+  item.append(top, details);
+  if (device.notes) item.appendChild(makeDeviceNotes(device.notes));
+  if (device.device_id) item.appendChild(makeDeviceEditButton(device, "Edit", "Edit device, "));
+  return item;
+}
+
+/**
+ * A labelled date field (see makeDateField) for a panel or form, with its
+ * error line under it. id must be the id the date field's text box has.
+ */
+function makeDateFieldWrapper(id, labelText, dateField, error) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "form-field";
+  const label = document.createElement("label");
+  label.htmlFor = id;
+  label.textContent = labelText;
+  wrapper.append(label, dateField.element, error);
+  return wrapper;
+}
+
+/** A device's notes, under its details. */
+function makeDeviceNotes(text) {
+  const notes = document.createElement("p");
+  notes.className = "timeline-notes";
+  notes.textContent = text;
+  return notes;
+}
+
+/** The Change status (card) or Edit (history) button. Both open the status panel. */
+function makeDeviceEditButton(device, label, spokenStart) {
+  const button = makeActionButton(label, "device-edit-button");
+  button.setAttribute("aria-label", spokenStart + describeDevice(device));
+  button.dataset.deviceId = device.device_id;
+  button.addEventListener("click", () => openDeviceEditor(device, button));
+  return button;
+}
+
+// ---------------------------------------------------------------------------
+// 6d. Changing a device's status
+// ---------------------------------------------------------------------------
+/**
+ * Opens the status panel for one device, under its button: status, reason
+ * and the date the status changed. Choosing another status fills in today's
+ * date (it can be changed), and choosing Active sets the reason to Not
+ * applicable.
+ */
+function openDeviceEditor(device, button) {
+  if (deviceEditor && deviceEditor.saving) return;
+  closeDeviceEditor(false);
+  closeDeviceForm(false);
+  deviceEditorCount++;
+  const prefix = "device-edit-" + deviceEditorCount;
+
+  const element = document.createElement("div");
+  element.className = "followup-editor device-editor";
+  element.setAttribute("role", "group");
+  element.setAttribute("aria-label", "Change status, " + describeDevice(device));
+  const status = document.createElement("select");
+  status.className = "input";
+  fillSelect(status, sameText(DEVICE_CHOICES.status));
+  const reason = document.createElement("select");
+  reason.className = "input";
+  fillSelect(reason, sameText(DEVICE_CHOICES.status_reason));
+  const dateField = makeDateField(prefix + "-date", prefix + "-date-error", "");
+  const dateError = document.createElement("p");
+  dateError.className = "field-error";
+  dateError.id = prefix + "-date-error";
+  dateError.hidden = true;
+
+  const grid = document.createElement("div");
+  grid.className = "form-grid";
+  const dateWrapper = makeDateFieldWrapper(
+    prefix + "-date",
+    "Status changed on",
+    dateField,
+    dateError
+  );
+  grid.append(
+    makeEditorField(prefix + "-status", "Status", status),
+    makeEditorField(prefix + "-reason", "Reason", reason),
+    dateWrapper
+  );
+  const error = document.createElement("p");
+  error.className = "field-error";
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  const save = makeActionButton("Save", "button-primary");
+  save.setAttribute("aria-label", "Save status, " + describeDevice(device));
+  const cancel = makeActionButton("Cancel", "");
+  cancel.setAttribute("aria-label", "Cancel, " + describeDevice(device));
+  const buttons = document.createElement("div");
+  buttons.className = "editor-buttons";
+  buttons.append(save, cancel);
+  element.append(grid, error, buttons);
+
+  // Fill in what is saved. A value not on a list shows as the first choice
+  // but is only sent if someone changes it (see deviceChanges).
+  const known = (list, value) => (list.includes(value) ? value : list[0]);
+  status.value = known(DEVICE_CHOICES.status, device.status);
+  reason.value = known(DEVICE_CHOICES.status_reason, device.status_reason || NOT_APPLICABLE);
+  dateField.set(device.status_change_date || "");
+  const initial = {
+    status: status.value,
+    status_reason: reason.value,
+    status_change_date: device.status_change_date || "",
+  };
+
+  status.addEventListener("change", () => {
+    if (status.value === ACTIVE_DEVICE) reason.value = NOT_APPLICABLE;
+    // A new status is dated today, unless someone already typed a date.
+    if (dateField.read().value === initial.status_change_date) dateField.set(todayInSouthAfrica());
+  });
+  save.addEventListener("click", () => saveDeviceStatus());
+  cancel.addEventListener("click", () => closeDeviceEditor(true));
+
+  button.hidden = true;
+  button.parentNode.appendChild(element);
+  deviceEditor = {
+    device,
+    initial,
+    element,
+    button,
+    status,
+    reason,
+    dateField,
+    dateError,
+    error,
+    save,
+    cancel,
+    saving: false,
+  };
+  status.focus();
+}
+
+/** Closes the status panel without saving. With returnFocus, focus goes back to its button. */
+function closeDeviceEditor(returnFocus) {
+  if (!deviceEditor || deviceEditor.saving) return;
+  const { element, button } = deviceEditor;
+  deviceEditor = null;
+  element.remove();
+  button.hidden = false;
+  if (returnFocus) button.focus();
+}
+
+/**
+ * What the status panel changes, as { column: new value }, leaving out what
+ * stays the same. Returns { error } when the date is badly typed.
+ */
+function deviceChanges(state) {
+  const date = state.dateField.read();
+  if (date.error) return { error: date.error };
+  const now = {
+    status: state.status.value,
+    status_reason: state.reason.value,
+    status_change_date: date.value,
+  };
+  const changes = {};
+  Object.keys(now).forEach((field) => {
+    if (now[field] !== state.initial[field]) changes[field] = now[field];
+  });
+  return { changes };
+}
+
+/** Saves the status panel through the updateDevice action, then redraws the devices. */
+async function saveDeviceStatus() {
+  const state = deviceEditor;
+  if (!state || state.saving) return;
+  const read = deviceChanges(state);
+  state.dateError.textContent = read.error || "";
+  state.dateError.hidden = !read.error;
+  if (read.error) {
+    state.dateField.input.focus();
+    return;
+  }
+  if (Object.keys(read.changes).length === 0) {
+    closeDeviceEditor(true);
+    showToast("Nothing to save: no changes were made.", "success");
+    return;
+  }
+
+  const controls = [state.status, state.reason, state.dateField.input];
+  const setPanelBusy = (busy) => {
+    setBusy([state.save, state.cancel], state.save, busy);
+    controls.forEach((control) => {
+      control.disabled = busy;
+    });
+  };
+  state.saving = true;
+  setPanelBusy(true);
+  state.error.hidden = true;
+  let answer;
+  try {
+    answer = await postToServer({
+      action: "updateDevice",
+      device_id: state.device.device_id,
+      changes: read.changes,
+    });
+  } catch (err) {
+    state.saving = false;
+    setPanelBusy(false);
+    if (err.code === "auth_required" || err.code === "not_allowed") {
+      showLoadError(err);
+      return;
+    }
+    const message = "Not saved: " + (err.serverMessage || err.message);
+    state.error.textContent = message;
+    state.error.hidden = false;
+    showToast(message, "error");
+    if (state.element.isConnected) state.save.focus();
+    return;
+  }
+
+  const id = state.device.device_id;
+  const saved = answer.device || Object.assign({}, state.device, read.changes);
+  patient.devices = (patient.devices || []).map((d) => (d.device_id === id ? saved : d));
+  renderDevices(id);
+  showToast("Saved: the " + describeDevice(saved) + " is now " + saved.status + ".", "success");
+  focusDeviceButton(id);
+}
+
+/** Puts focus on a device's Change status or Edit button, wherever it is now. */
+function focusDeviceButton(deviceId) {
+  const button = Array.from(devicesSection.querySelectorAll(".device-edit-button")).find(
+    (b) => b.dataset.deviceId === deviceId
+  );
+  if (button) button.focus();
+}
+
+// ---------------------------------------------------------------------------
+// 6e. Adding a device
+// ---------------------------------------------------------------------------
+/**
+ * The side a new device starts with: for a prosthetic leg or arm, the
+ * patient's amputation side (a Bilateral patient gets "Bilateral set");
+ * for anything else, Not applicable. "" when there is nothing to go on.
+ */
+function defaultDeviceSide(type) {
+  if (!type) return "";
+  if (!PROSTHETIC_TYPES.includes(type)) return NOT_APPLICABLE;
+  return (
+    { Left: "Left", Right: "Right", Bilateral: "Bilateral set" }[patient.amputation_side] || ""
+  );
+}
+
+/**
+ * The level a new device starts with, from the patient's amputation fields:
+ * the level of the side it is for. For a Bilateral patient that is
+ * amputation_level for Right and second_side_level for Left (the server's
+ * convention), and for a Bilateral set, their level when both sides match.
+ */
+function defaultDeviceLevel(type, side) {
+  if (!type) return "";
+  if (!PROSTHETIC_TYPES.includes(type)) return NOT_APPLICABLE;
+  const patientSide = patient.amputation_side;
+  const right = patient.amputation_level || "";
+  const left = patient.second_side_level || "";
+  if (patientSide === BILATERAL) {
+    if (side === "Right") return right;
+    if (side === "Left") return left;
+    if (side === "Bilateral set" && right === left) return right;
+    return "";
+  }
+  return side && side === patientSide ? right : "";
+}
+
+/** Opens the Add device form at the top of the Devices group. */
+function openDeviceForm() {
+  if (deviceForm) {
+    deviceForm.type.focus();
+    return;
+  }
+  if (deviceEditor && deviceEditor.saving) return;
+  closeDeviceEditor(false);
+  const element = document.createElement("div");
+  element.className = "followup-form device-form";
+  element.setAttribute("role", "group");
+  element.setAttribute("aria-label", "Add a device");
+  const title = document.createElement("h4");
+  title.className = "followup-form-title";
+  title.textContent = "Add a device";
+
+  const select = (choices, blank) => {
+    const box = document.createElement("select");
+    box.className = "input";
+    fillSelect(box, sameText(choices), blank);
+    return box;
+  };
+  const type = select(DEVICE_CHOICES.device_type, "Choose a type");
+  const side = select(DEVICE_CHOICES.side, "Choose a side");
+  const level = select(DEVICE_CHOICES.level, "Choose a level");
+  const construction = select(DEVICE_CHOICES.construction);
+  construction.value = NOT_RECORDED;
+  const fittedDate = makeDateField(
+    "new-device-date",
+    "new-device-date-error",
+    todayInSouthAfrica()
+  );
+  const dateError = document.createElement("p");
+  dateError.className = "field-error";
+  dateError.id = "new-device-date-error";
+  dateError.hidden = true;
+  // Only active staff can be named as the fitter. The list comes from the
+  // Staff tab (getPatient's staff_emails); the signed-in person is first choice.
+  const fitters = staffEmails.length ? staffEmails : [signedInEmail].filter(Boolean);
+  const fittedBy = select(fitters);
+  fittedBy.value = fitters.includes(signedInEmail) ? signedInEmail : fitters[0] || "";
+  const notes = document.createElement("textarea");
+  notes.className = "input";
+  notes.rows = 2;
+  notes.maxLength = 2000;
+  notes.value = "";
+
+  const dateWrapper = makeDateFieldWrapper("new-device-date", "Fitted date", fittedDate, dateError);
+  const grid = document.createElement("div");
+  grid.className = "form-grid";
+  grid.append(
+    makeEditorField("new-device-type", "Device type", type),
+    makeEditorField("new-device-side", "Side", side),
+    makeEditorField("new-device-level", "Level", level),
+    makeEditorField("new-device-construction", "Construction", construction),
+    dateWrapper,
+    makeEditorField("new-device-fitted-by", "Fitted by", fittedBy),
+    makeEditorField("new-device-notes", "Notes (optional)", notes, true)
+  );
+  const error = document.createElement("p");
+  error.className = "field-error";
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  const save = makeActionButton("Save device", "button-primary");
+  const cancel = makeActionButton("Cancel", "");
+  cancel.setAttribute("aria-label", "Cancel adding a device");
+  const buttons = document.createElement("div");
+  buttons.className = "editor-buttons";
+  buttons.append(save, cancel);
+  element.append(title, grid, error, buttons);
+
+  // Side and Level follow the device type and the patient's amputation,
+  // until someone picks them by hand.
+  const touched = { side: false, level: false };
+  type.addEventListener("change", () => {
+    if (!touched.side) side.value = defaultDeviceSide(type.value);
+    if (!touched.level) level.value = defaultDeviceLevel(type.value, side.value);
+  });
+  side.addEventListener("change", () => {
+    touched.side = true;
+    if (!touched.level) level.value = defaultDeviceLevel(type.value, side.value);
+  });
+  level.addEventListener("change", () => {
+    touched.level = true;
+  });
+  save.addEventListener("click", () => saveNewDevice());
+  cancel.addEventListener("click", () => closeDeviceForm(true));
+
+  devicesSection.querySelector(".device-form-slot").appendChild(element);
+  deviceForm = {
+    element,
+    type,
+    side,
+    level,
+    construction,
+    fittedDate,
+    dateError,
+    fittedBy,
+    notes,
+    error,
+    save,
+    cancel,
+    saving: false,
+  };
+  type.focus();
+}
+
+/** Closes the Add device form. With returnFocus, focus goes back to Add device. */
+function closeDeviceForm(returnFocus) {
+  if (!deviceForm || deviceForm.saving) return;
+  deviceForm.element.remove();
+  deviceForm = null;
+  if (returnFocus) focusAddDeviceButton();
+}
+
+function focusAddDeviceButton() {
+  const button = devicesSection && devicesSection.querySelector(".add-device-button");
+  if (button) button.focus();
+}
+
+/** Checks the Add device form and saves it through the addDevice action. */
+async function saveNewDevice() {
+  const form = deviceForm;
+  if (!form || form.saving || !patient) return;
+  const date = form.fittedDate.read();
+  const dateProblem = date.error || (date.value ? "" : "Choose the fitted date.");
+  form.dateError.textContent = dateProblem;
+  form.dateError.hidden = !dateProblem;
+  const problem = !form.type.value
+    ? "Choose the device type."
+    : dateProblem
+      ? "Check the fitted date."
+      : "";
+  form.error.textContent = problem;
+  form.error.hidden = !problem;
+  if (problem) {
+    (form.type.value ? form.fittedDate.input : form.type).focus();
+    return;
+  }
+
+  const device = {
+    device_type: form.type.value,
+    construction: form.construction.value,
+    fitted_date: date.value,
+    fitted_by: form.fittedBy.value,
+    status: ACTIVE_DEVICE,
+    status_reason: NOT_APPLICABLE,
+  };
+  if (form.side.value) device.side = form.side.value;
+  if (form.level.value) device.level = form.level.value;
+  if (form.notes.value.trim()) device.notes = form.notes.value.trim();
+
+  const controls = [form.type, form.side, form.level, form.construction, form.fittedBy, form.notes];
+  const setFormBusy = (busy) => {
+    setBusy([form.save, form.cancel], form.save, busy);
+    controls.concat([form.fittedDate.input]).forEach((control) => {
+      control.disabled = busy;
+    });
+  };
+  form.saving = true;
+  setFormBusy(true);
+  let answer;
+  try {
+    answer = await postToServer({ action: "addDevice", patient_id: patient.patient_id, device });
+  } catch (err) {
+    form.saving = false;
+    setFormBusy(false);
+    if (err.code === "auth_required" || err.code === "not_allowed") {
+      showLoadError(err);
+      return;
+    }
+    const message = "Not saved: " + (err.serverMessage || err.message);
+    form.error.textContent = message;
+    form.error.hidden = false;
+    showToast(message, "error");
+    if (form.element.isConnected) form.save.focus();
+    return;
+  }
+
+  const saved = Object.assign({}, device, answer.device, { device_id: answer.device_id });
+  patient.devices = [saved].concat(patient.devices || []);
+  sortDevicesNewestFirst(patient.devices);
+  renderDevices(saved.device_id);
+  showToast("Saved: the " + describeDevice(saved) + " was added.", "success");
+  focusAddDeviceButton();
+}
+
+/** Newest fitted date first, the same order getDevicesForPatient uses. */
+function sortDevicesNewestFirst(devices) {
+  devices.sort((a, b) => {
+    for (const key of ["fitted_date", "created_at"]) {
+      const x = String(a[key] || "");
+      const y = String(b[key] || "");
+      if (x !== y) return x < y ? 1 : -1;
+    }
+    return 0;
+  });
 }
 
 // ---------------------------------------------------------------------------
