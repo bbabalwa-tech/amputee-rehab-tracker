@@ -161,10 +161,11 @@ Built so far:
   page's header opens a form, grouped like the patient record (Personal,
   Care, Amputation and fitting, Consent), where only full name and primary
   phone are required. Second side level shows only for a Bilateral patient
-  and the consent date only once consent is Yes. Saving opens the new
+  and the consent date only once consent is Yes (the patient record now
+  hides it the same way). Saving opens the new
   patient's record. The backend now starts a new patient as active, refuses
   a field that is not a Patients column, and logs `create_patient` in the
-  Audit Log. 260 offline tests in all.
+  Audit Log. 261 offline tests in all.
 
 The full V1 plan is in the
 [V1 build spec](https://claude.ai/artifact/Fm5Bq1CFFaVpWYRzLkySze).

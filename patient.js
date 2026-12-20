@@ -556,10 +556,14 @@ function renderAllFields() {
  * fields staff may change. container is the field's box (a .field div).
  */
 function renderField(container, field) {
-  // Second side level only means something for a Bilateral patient, and the
-  // value from before the split only when there was one.
+  // Second side level only means something for a Bilateral patient, the
+  // consent date only once consent is Yes (the same rule as the Add patient
+  // form), and the value from before the split only when there was one.
+  // Consent signed itself, with its Edit button, always shows, so a nurse
+  // can change No to Yes and then record the date.
   container.hidden =
     (field === "second_side_level" && !isBilateral()) ||
+    (field === "consent_signed_date" && !isConsentSigned()) ||
     (field === "amputation_level_legacy" && !patient[field]);
   const label = document.createElement("dt");
   label.className = "field-label";
@@ -583,6 +587,14 @@ function fieldLabel(field) {
   if (isBilateral() && field === "amputation_level") return "Amputation level (right side)";
   if (isBilateral() && field === "second_side_level") return "Second side level (left side)";
   return FIELDS[field].label;
+}
+
+/**
+ * True when the patient's consent is recorded as Yes. A date saved earlier
+ * stays in the Sheet when consent changes to No; it is only not shown.
+ */
+function isConsentSigned() {
+  return Boolean(patient) && patient.consent_signed === "yes";
 }
 
 /** True when the patient's amputation side is Bilateral. */
