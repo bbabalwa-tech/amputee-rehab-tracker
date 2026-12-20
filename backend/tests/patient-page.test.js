@@ -1228,3 +1228,38 @@ test("patient page 39. the edit panel says who logged the contact, read only, an
     "Logged on 15 Sep 2026. Who logged it was not recorded."
   );
 });
+
+// ---------------------------------------------------------------------------
+// Email addresses are shown exactly as stored (the "Added by" @ check)
+// ---------------------------------------------------------------------------
+
+// An address with every character a real one may hold: a dot, a plus, a
+// hyphen and the @. If any display step ever drops or changes one, this fails.
+const TRICKY_EMAIL = "nurse.a+clinic@demo-clinic.org.za";
+
+test("patient page 40. Added by, Logged by and Signed in as show the full email, @ included", () => {
+  const logged = Object.assign(
+    followup("w2", "2026-12-15", "week_2", { date: "2026-12-17", result: "yes" }),
+    { completed_by: TRICKY_EMAIL, completed_at: "2026-12-17T08:00:00.000Z" }
+  );
+  const t = patientPage({ patient: { created_by: TRICKY_EMAIL, followups: [logged] } });
+
+  // Added by, in the Record section: the label, then the address untouched.
+  const addedBy = t.field("created_by");
+  assert.equal(addedBy.querySelector(".field-label").textContent, "Added by");
+  assert.equal(addedBy.querySelector(".field-value").textContent, TRICKY_EMAIL);
+
+  // Logged by, in the follow-up Edit panel.
+  click(editButtonFor(t, "15 Dec 2026", "Week 2"));
+  assert.equal(
+    editorParts(t).panel.querySelector(".followup-editor-author").textContent,
+    "Logged by " + TRICKY_EMAIL + " on 17 Dec 2026."
+  );
+
+  // Signed in as, in the page header.
+  t.page.showAccount(TRICKY_EMAIL);
+  assert.equal(
+    t.document.getElementById("account-email").textContent,
+    "Signed in as " + TRICKY_EMAIL
+  );
+});
