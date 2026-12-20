@@ -1408,7 +1408,7 @@ test("patient page 43. an Active device shows as a card with its details and day
 
   const none = devicesPage({ patient: { devices: [] } });
   assert.equal(none.cards().length, 0);
-  assert.match(none.section.textContent, /No active device recorded\./);
+  assert.match(none.section.textContent, /No current device recorded\./);
   assert.match(none.section.textContent, /No previous devices\./);
 });
 
@@ -1573,16 +1573,57 @@ test("patient page 48. Change status sends only the fields that changed, then th
       status_change_date: "2026-12-08",
     }),
   });
-  assert.equal(t.cards().length, 0);
-  assert.equal(t.items().length, 1);
-  assert.equal(t.items()[0].querySelector(".badge").textContent, "Replacement needed");
+  // Still worn until its replacement is added, so it stays on the card, now Sunshine.
+  assert.equal(t.cards().length, 1);
+  assert.equal(t.items().length, 0);
+  assert.equal(t.cards()[0].querySelector(".badge").className, "badge badge-device-replacement");
 
-  // Edit on the history opens the same panel. Changing only the reason sends only the reason.
-  click(t.items()[0].querySelector(".device-edit-button"));
+  // Changing only the reason sends only the reason.
+  click(t.cards()[0].querySelector(".device-edit-button"));
   const again = t.editor();
   again.reason.value = "Damaged components";
   click(again.save);
   assert.deepEqual(t.sent[1].changes, { status_reason: "Damaged components" });
   // Who fitted the device is never sent from here.
   assert.equal("fitted_by" in t.sent[1].changes, false);
+  await t.serverSays.ok({
+    changed_fields: ["status_reason"],
+    device: fakeDevice("d1", "Abandoned", "2026-03-01"),
+  });
+  // A device no longer worn (here Abandoned) moves to the history.
+  assert.equal(t.cards().length, 0);
+  assert.equal(t.items().length, 1);
+  assert.equal(t.items()[0].querySelector(".badge").textContent, "Abandoned");
+  assert.equal(t.items()[0].querySelector(".device-edit-button").textContent, "Edit");
+});
+
+test("patient page 49. a Replacement needed device stays on the card until its replacement is added", async () => {
+  const worn = fakeDevice("d1", "Replacement needed", "2026-03-01");
+  // A replacement for another side, or another type, does not count.
+  const otherSide = fakeDevice("d2", "Active", "2026-06-01", { side: "Left" });
+  const walker = fakeDevice("d3", "Active", "2026-07-01", { device_type: "Walker" });
+  const t = devicesPage({ patient: { devices: [walker, otherSide, worn] } });
+  assert.deepEqual(
+    t.cards().map((card) => card.dataset.deviceId),
+    ["d3", "d2", "d1"]
+  );
+
+  // Adding the new right leg is the replacement: the old one moves to the history.
+  click(t.section.querySelector(".add-device-button"));
+  const form = t.form();
+  form.type.value = "Prosthetic leg";
+  dispatch(form.type, "change");
+  form.side.value = "Right";
+  dispatch(form.side, "change");
+  click(form.save);
+  assert.equal(t.sent.length, 1);
+  await t.serverSays.ok({ device_id: "d4" });
+  assert.deepEqual(
+    t.cards().map((card) => card.dataset.deviceId),
+    ["d4", "d3", "d2"]
+  );
+  assert.deepEqual(
+    t.items().map((item) => [item.dataset.deviceId, item.querySelector(".badge").textContent]),
+    [["d1", "Replacement needed"]]
+  );
 });

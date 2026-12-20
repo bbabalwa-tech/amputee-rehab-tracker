@@ -274,9 +274,11 @@ const DEVICE_CHOICES = {
 const PROSTHETIC_TYPES = ["Prosthetic leg", "Prosthetic arm"];
 const NOT_APPLICABLE = "Not applicable";
 
-// The status of a device in use. Active devices get a card; all others
-// are in the Previous devices history.
+// The status of a device in use. Active devices get a card; so does a
+// device marked REPLACEMENT_NEEDED until its replacement is added (see
+// isCurrentDevice). All others are in the Previous devices history.
 const ACTIVE_DEVICE = "Active";
+const REPLACEMENT_NEEDED = "Replacement needed";
 
 // The badge colour for each device status. The class names match the
 // .badge-device-... rules in style.css.
@@ -1672,8 +1674,10 @@ async function saveFollowupEdit() {
 //   o 04 Mar 2025  Prosthetic leg          Replacement needed
 //     ...                                                [Edit]
 //
-// Every Active device gets a card (a bilateral patient can have two). All
-// the others are the history. Change status and Edit open the same small
+// Every Active device gets a card (a bilateral patient can have two), and
+// so does a device marked Replacement needed until its replacement is
+// added, because the patient is still wearing it. All the others are the
+// history. Change status and Edit open the same small
 // panel (status, reason and the date it changed), which saves only what
 // changed through the updateDevice action. Add device saves through
 // addDevice. Who fitted a device can't be changed here, or on the server.
@@ -1708,12 +1712,12 @@ function renderDevices(newDeviceId) {
     return;
   }
 
-  const current = devices.filter((d) => d.status === ACTIVE_DEVICE);
-  const previous = devices.filter((d) => d.status !== ACTIVE_DEVICE);
+  const current = devices.filter((d) => isCurrentDevice(d, devices));
+  const previous = devices.filter((d) => !isCurrentDevice(d, devices));
   const cards = document.createElement("div");
   cards.className = "current-devices";
   if (current.length === 0) {
-    cards.appendChild(makeEmptyMessage("No active device recorded."));
+    cards.appendChild(makeEmptyMessage("No current device recorded."));
   }
   current.forEach((device) => cards.appendChild(markNew(makeDeviceCard(device), newDeviceId)));
 
@@ -1725,6 +1729,33 @@ function renderDevices(newDeviceId) {
   previous.forEach((device) => history.appendChild(markNew(makeDeviceItem(device), newDeviceId)));
   parts.push(cards, subtitle, previous.length ? history : makeEmptyMessage("No previous devices."));
   section.replaceChildren(...parts);
+}
+
+/**
+ * True for a device the patient is using now, which gets a card: an Active
+ * device, or one marked Replacement needed whose replacement has not been
+ * added yet. Its replacement is a device of the same type and side fitted
+ * after it (or on the same day and recorded after it), whatever that
+ * device's own status.
+ */
+function isCurrentDevice(device, devices) {
+  if (device.status === ACTIVE_DEVICE) return true;
+  if (device.status !== REPLACEMENT_NEEDED) return false;
+  return !devices.some(
+    (other) =>
+      other !== device &&
+      other.device_type === device.device_type &&
+      other.side === device.side &&
+      isFittedLater(other, device)
+  );
+}
+
+/** True when device a was fitted after b, or on the same day and recorded after it. */
+function isFittedLater(a, b) {
+  const aDay = String(a.fitted_date || "");
+  const bDay = String(b.fitted_date || "");
+  if (aDay !== bDay) return aDay > bDay; // "YYYY-MM-DD" text sorts in date order
+  return String(a.created_at || "") > String(b.created_at || "");
 }
 
 /** A short grey line, for example "No previous devices." */
@@ -2137,6 +2168,7 @@ function openDeviceForm() {
   notes.className = "input";
   notes.rows = 2;
   notes.maxLength = 2000;
+  notes.value = "";
 
   const dateWrapper = makeDateFieldWrapper("new-device-date", "Fitted date", fittedDate, dateError);
   const grid = document.createElement("div");
