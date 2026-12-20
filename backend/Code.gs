@@ -292,8 +292,8 @@ const DEVICE_CHOICES = {
   side: ["Left", "Right", "Bilateral set", "Not applicable"],
   level: AMPUTATION_LEVELS.concat(["Not applicable"]),
   // Modular (a frame of standard parts) or exoskeletal (one hard shell).
-  // Goxo, Visagie and Ned (2026) found 93% of recovered prostheses were
-  // modular, which matters because modular parts can be reused.
+  // It matters for recovery: the parts of a modular prosthesis can be
+  // taken apart and fitted again (see "Why this exists" in README.md).
   construction: ["Modular", "Exoskeletal", "Not recorded"],
   status: [
     "Active",
