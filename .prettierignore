@@ -3,3 +3,6 @@ backend/tests/fixtures/
 
 # Written by npm. Never edit by hand.
 package-lock.json
+
+# Third-party code, kept exactly as published. See vendor/chartjs/README.md.
+vendor/

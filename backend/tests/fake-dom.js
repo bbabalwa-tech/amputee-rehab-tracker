@@ -47,6 +47,7 @@ class FakeNode {
     this.hidden = false;
     this.disabled = false;
     this.ownText = "";
+    this.style = {}; // inline styles, for example a chart frame's height
   }
 
   get className() {

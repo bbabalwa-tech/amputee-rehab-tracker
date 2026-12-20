@@ -10,6 +10,8 @@
  *   backend/Code.gs       Google's Apps Script servers: only the Apps Script services
  *   shared.js             a web browser, plus Google's sign-in library
  *   app.js, patient.js    a web browser, plus the functions shared.js defines
+ *   insights.js           the same, plus Chart (from vendor/chartjs/)
+ *   vendor/               not checked: third-party code kept exactly as published
  *   backend/tests/, and
  *   this file             Node.js, on a developer's computer or on GitHub Actions
  *
@@ -35,11 +37,12 @@ const APPS_SCRIPT_GLOBALS = {
 };
 
 // The names shared.js defines for the page scripts that load after it
-// (app.js and patient.js). Every page loads shared.js first; see the
-// <script> tags in index.html and patient.html.
+// (app.js, patient.js and insights.js). Every page loads shared.js first;
+// see the <script> tags in index.html, patient.html and insights.html.
 const SHARED_GLOBALS = Object.fromEntries(
   [
     "startPage",
+    "TENANT_NAME",
     "postToServer",
     "showLoading",
     "showState",
@@ -65,10 +68,16 @@ const SHARED_GLOBALS = Object.fromEntries(
     "makeCriticalBadge",
     "hideInfoTipsOutside",
     "hideShownInfoTips",
+    "makeDateField",
+    "isoToDayMonthYear",
+    "parseDayMonthYear",
   ].map((name) => [name, "readonly"])
 );
 
 module.exports = [
+  // Third-party code kept exactly as published (Chart.js). Not ours to lint.
+  { ignores: ["vendor/"] },
+
   // ESLint's recommended rules, for every file listed below.
   js.configs.recommended,
 
@@ -124,6 +133,19 @@ module.exports = [
       globals: {
         ...globals.browser,
         ...SHARED_GLOBALS,
+      },
+    },
+  },
+
+  // insights.js (the Insights page) runs in the browser after shared.js and
+  // vendor/chartjs/chart.umd.min.js, which creates the global "Chart".
+  {
+    files: ["insights.js"],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+        ...SHARED_GLOBALS,
+        Chart: "readonly",
       },
     },
   },
