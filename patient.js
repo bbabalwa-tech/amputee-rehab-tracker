@@ -31,7 +31,7 @@
  *   loadPatient()             shows "loading", fetches the patient, then shows them or an error
  *   renderPatient()           puts the summary, details and history on the page
  *   editing a field           openEditor() shows the box, saveEdit() saves it
- *   date fields               makeDateField(): a dd/mm/yyyy text box with a "Pick date" button
+ *   date fields               makeDateField() (in shared.js): a dd/mm/yyyy box with "Pick date"
  *   follow-up history         renderTimeline() builds the newest-first list, with late badges
  *   clinical observations     makeClinicalSection(): the five dropdowns (socket fit, device,
  *                             pain, skin, action needed), shown once someone was reached
@@ -975,103 +975,9 @@ function showFieldError(state, message) {
 // ---------------------------------------------------------------------------
 // 5. Date fields: dd/mm/yyyy, typed or picked
 // ---------------------------------------------------------------------------
-// A browser's own date box shows dates in the computer's own order, which on
-// many South African computers is yyyy/mm/dd. So the page uses a plain text
-// box that always reads dd/mm/yyyy, with a "Pick date" button that opens the
-// browser's calendar. Picking a day fills the text box. The value sent to
-// the server is always YYYY-MM-DD.
-
-/**
- * Builds a date field: a dd/mm/yyyy text box, a "Pick date" button and the
- * browser's calendar, hidden behind the button. Returns
- * { element, input, set(iso), read() } where read() gives
- * { value: "YYYY-MM-DD" or "" } or { error }.
- */
-function makeDateField(inputId, errorId, isoValue) {
-  const wrapper = document.createElement("div");
-  wrapper.className = "date-field";
-  const input = document.createElement("input");
-  input.type = "text";
-  input.className = "input date-text";
-  input.id = inputId;
-  input.inputMode = "numeric";
-  input.placeholder = "dd/mm/yyyy";
-  input.autocomplete = "off";
-  input.setAttribute("aria-describedby", errorId);
-  const pick = makeActionButton("Pick date", "date-pick-button");
-  pick.setAttribute("aria-label", "Pick date from a calendar");
-  // The calendar box is not for typing or tabbing to: the text box is.
-  const native = document.createElement("input");
-  native.type = "date";
-  native.className = "date-native";
-  native.tabIndex = -1;
-  native.setAttribute("aria-hidden", "true");
-  wrapper.append(input, pick, native);
-
-  pick.addEventListener("click", () => {
-    native.value = parseDayMonthYear(input.value) || todayInSouthAfrica();
-    // showPicker() opens the browser's calendar. Older browsers lack it, so
-    // the text box is then the way in.
-    if (typeof native.showPicker === "function") {
-      try {
-        native.showPicker();
-        return;
-      } catch {
-        // Falls through to the text box.
-      }
-    }
-    input.focus();
-  });
-  native.addEventListener("change", () => {
-    if (native.value) input.value = isoToDayMonthYear(native.value);
-    input.focus();
-  });
-
-  const field = {
-    element: wrapper,
-    input,
-    set: (iso) => {
-      input.value = iso ? isoToDayMonthYear(iso) : "";
-    },
-    read: () => {
-      const typed = input.value.trim();
-      if (typed === "") return { value: "" };
-      const iso = parseDayMonthYear(typed);
-      if (!iso) return { error: "Type the date as dd/mm/yyyy, for example 18/12/2026." };
-      return { value: iso };
-    },
-  };
-  field.set(isoValue);
-  return field;
-}
-
-/** "2026-12-18" becomes "18/12/2026". */
-function isoToDayMonthYear(iso) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
-  return match ? match[3] + "/" + match[2] + "/" + match[1] : "";
-}
-
-/**
- * "18/12/2026" (or 18-12-2026, 18.12.2026, 8/1/2026) becomes "2026-12-18".
- * Returns "" for anything that is not a real calendar day, for example
- * 31/02/2026, so a typing mistake is caught here and not saved.
- */
-function parseDayMonthYear(text) {
-  const match = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(String(text).trim());
-  if (!match) return "";
-  const day = Number(match[1]);
-  const month = Number(match[2]);
-  const year = Number(match[3]);
-  const check = new Date(Date.UTC(year, month - 1, day));
-  if (
-    check.getUTCFullYear() !== year ||
-    check.getUTCMonth() !== month - 1 ||
-    check.getUTCDate() !== day
-  ) {
-    return "";
-  }
-  return year + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
-}
+// makeDateField(), isoToDayMonthYear() and parseDayMonthYear() moved to
+// shared.js in Session 14, so the Insights page's custom range uses the
+// same dd/mm/yyyy boxes.
 
 // ---------------------------------------------------------------------------
 // 6. Follow-up history

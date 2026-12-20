@@ -146,22 +146,36 @@ Built so far:
   service), the device history with status badges, an **Add device** form
   and a **Change status** panel. Who fitted a device can never be changed
   by an edit. 218 offline tests in all.
+- The Insights page (Session 14), for the clinic coordinator: charts of the
+  patient mix (amputation levels and causes, with a data quality line for
+  missing sides, levels and causes), the device inventory (devices in the
+  field, every device by status, and why devices left service, with the two
+  reasons from the Eastern Cape study highlighted) and operational health
+  week by week (contact success rate against an 80% target, overdue and
+  critical follow-ups, and follow-ups scheduled against completed). A date
+  range picker covers the last 30 or 90 days, 12 months, all time or a
+  custom range. Pressing any bar or point lists the patients behind it, and
+  each chart can be copied as a picture for team meetings. The backend sends
+  counts only and logs every view in the Audit Log. 238 offline tests in all.
 
 The full V1 plan is in the
 [V1 build spec](https://claude.ai/artifact/Fm5Bq1CFFaVpWYRzLkySze).
 
 ## Repository layout
 
-- `index.html` and `app.js` are the dashboard page, and `patient.html` and
-  `patient.js` are the patient record page. Both pages use `style.css` and
-  `shared.js` (sign-in, talking to the backend, messages and date
-  formatting). The brand colours, fonts, shadows and motion are set once as
+- `index.html` and `app.js` are the dashboard page, `patient.html` and
+  `patient.js` are the patient record page, and `insights.html` and
+  `insights.js` are the Insights page. All three use `style.css` and
+  `shared.js` (sign-in, talking to the backend, messages, dd/mm/yyyy date
+  boxes and date formatting). The brand colours, fonts, shadows and motion are set once as
   variables at the top of `style.css`. GitHub Pages serves them from the root of the `main` branch.
   The web app address, the clinic name and the Google sign-in client ID are
   set at the top of `shared.js`.
 - `/backend/` holds the Apps Script code, the offline tests (including
   `backend/tests/page.test.js` and `backend/tests/patient-page.test.js`,
   which test the pages' own logic) and the step-by-step deployment guide.
+- `/vendor/chartjs/` holds Chart.js, the chart library the Insights page
+  uses, served from this site. See "Third-party libraries" below.
 - `/fonts/` holds the brand font files (Archivo and Public Sans) and their
   licences. The pages load them from here, not from Google Fonts. See
   "Third-party fonts" below.
@@ -255,6 +269,18 @@ notice stay with the font files and the fonts are not sold on their own.
 The `.woff2` files are the "latin" and "latin-ext" files Google Fonts serves
 for these families (variable fonts, every weight in one file), downloaded on
 19 December 2026. The licence text is at https://openfontlicense.org.
+
+## Third-party libraries
+
+The Insights page draws its charts with **Chart.js** version 4.6.3
+(https://www.chartjs.org), stored in `/vendor/chartjs/` and served from this
+site, not from a CDN, so no visitor's details go to another company.
+
+- **Chart.js**: Copyright (c) 2014-2024 Chart.js Contributors. Released
+  under the MIT License, which allows using, copying, changing and selling
+  it, as long as the copyright and licence notice stay with it. Licence:
+  [vendor/chartjs/LICENSE.md](vendor/chartjs/LICENSE.md). Where the file
+  came from and how to update it: [vendor/chartjs/README.md](vendor/chartjs/README.md).
 
 ## Ownership
 
