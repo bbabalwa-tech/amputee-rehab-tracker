@@ -9,13 +9,39 @@ device is still working.
 
 ## Why this exists
 
-A 2025 study of prosthesis abandonment in the Eastern Cape found that 74% of
-abandonment came from two causes: a socket that no longer fits well (51%) and
-damaged components (23%). Both can be caught early by a scheduled phone call
-or visit at week 2, week 6 and month 3 after fitting, which is what the
-study's authors recommend. South Africa has no provincial or national
-register of amputees or the prostheses they were given. This tool makes the
-scheduled contact happen and keeps a record of it.
+A 2026 peer-reviewed study of lower limb prosthesis abandonment in the Eastern
+Cape (Goxo, Visagie and Ned, Canadian Prosthetics and Orthotics Journal, Vol 9,
+Issue 1, published 29 April 2026, DOI
+[10.33137/cpoj.v9i1.47107](https://doi.org/10.33137/cpoj.v9i1.47107), full
+text at [PMC13317888](https://pmc.ncbi.nlm.nih.gov/articles/PMC13317888/))
+interviewed 43 non-users of a prosthesis from 92 people contacted across three
+Eastern Cape public prosthetic centres between 28 July and 22 August 2025.
+
+51% of non-users said their socket no longer fit well. 23% said their device
+was damaged. Together these two causes accounted for 74% of abandonment
+(combined from Table 2 of the paper).
+
+The same survey identified 39 unused prostheses and 190 potentially reusable
+components across just three centres, devices that could re-enter service if
+there was a working tracking system.
+
+The study calls for "investment in strengthening follow-up systems for
+preventive maintenance to reduce abandonment and facilitate recovery of unused
+prostheses."
+
+This tracker is that follow-up system. It schedules structured contact after
+fitting (the Week 2, Week 6 and Month 3 intervals used here reflect common
+clinical practice, not a schedule prescribed by the study), captures socket
+fit, device use, pain, skin damage and action needed on each contact, and
+flags any patient who has gone quiet so they don't fall through the cracks.
+
+Related evidence of system-level device accountability failure. On 29 May
+2025, The Herald (Eastern Cape) reported that more than R300,000 in suspected
+stolen medical equipment and copper cables, including crutches still in their
+original packaging and unused wheelchairs, were found at a scrap metal
+dealership in Kariega during a sting operation. Source:
+"[How did wheelchairs, crutches end up at scrapyard?](https://theherald.co.za/news/2025-05-29-how-did-wheelchairs-crutches-end-up-at-scrapyard/)",
+The Herald, 29 May 2025.
 
 ## How it is built
 
