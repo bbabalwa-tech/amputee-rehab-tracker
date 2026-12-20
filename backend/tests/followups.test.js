@@ -278,7 +278,7 @@ test("followups 8. a request with no action still adds a patient, as before", ()
   assert.equal(
     unknown.error,
     'Unknown action. Use "getDashboard", "addPatient", "addFollowup", "getPatient", ' +
-      '"updatePatient", "updateFollowup" or "logAgainstFollowup".'
+      '"updatePatient", "updateFollowup", "logAgainstFollowup", "addDevice" or "updateDevice".'
   );
 });
 

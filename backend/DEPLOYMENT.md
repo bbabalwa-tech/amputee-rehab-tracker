@@ -35,6 +35,8 @@ what to do:
 | `updatePatient`      | Changes some of one patient's details             | `patient_id` and `changes`         | `ok: true`, `changed_fields` and the updated `patient`       |
 | `updateFollowup`     | Changes some of one follow-up's fields            | `followup_id` and `changes`        | `ok: true`, `changed_fields` and the updated `followup`      |
 | `logAgainstFollowup` | Logs a call on an existing planned follow-up      | `followup_id` and `contact`        | `ok: true`, `mode` (`updated` or `added`) and the `followup` |
+| `addDevice`          | Adds one device to the **Devices** tab            | `patient_id` and `device`          | `ok: true`, the new `device_id` and the saved `device`       |
+| `updateDevice`       | Changes some of one device's fields               | `device_id` and `changes`          | `ok: true`, `changed_fields` and the updated `device`        |
 | (none)               | Same as `addPatient`, so older callers still work | `patient`                          | as for `addPatient`                                          |
 
 Any other `action` is refused with "Unknown action" and nothing is written.
@@ -1057,6 +1059,139 @@ still changes `completed_by` to the editor.
    tab, that row's `completed_by` and `completed_at` have not changed.
 5. In the **Audit Log** tab, the newest row is `update_followup` with your
    email and the fields you changed, and no answers.
+
+## Session 13: amputation side and level, and the Devices tab (v11)
+
+This change:
+
+- splits the Patients tab's single `amputation_level` column into three:
+  `amputation_side` (Left, Right, Bilateral, Not recorded),
+  `amputation_level` and `second_side_level` (the detailed level list).
+  For a Bilateral patient, `amputation_level` is the **right** side and
+  `second_side_level` the **left** side. The old column is kept, renamed
+  `amputation_level_legacy`, with its values untouched. `addPatient` and
+  `updatePatient` refuse the old single values (`transtibial`,
+  `bilateral`, ...) and the old column.
+- adds the **Devices** tab: one row per device (prosthetic leg or arm,
+  walker, crutches, wheelchair) per patient, with its status history.
+  `addDevice` and `updateDevice` write it. `updateDevice` never changes
+  `fitted_by`, `created_by` or `created_at`: like `completed_by` on a
+  follow-up, they are the clinical signature of whoever fitted the device.
+- `getPatient` now also answers with the patient's `devices` and with
+  `staff_emails` (the active staff, for the **Fitted by** dropdown).
+
+Two new editor buttons do the one-off Sheet work: `setupDevicesTab` and
+`migratePatientAmputationFields`. Both are safe to run twice.
+
+`appsscript.json` did not change, so Google asks for no new permission.
+
+### What the two new actions accept
+
+| `action`       | Other fields in the body  | Answer when it works                                   |
+| -------------- | ------------------------- | ------------------------------------------------------ |
+| `addDevice`    | `patient_id` and `device` | `ok: true`, the new `device_id` and the saved `device` |
+| `updateDevice` | `device_id` and `changes` | `ok: true`, `changed_fields` and the updated `device`  |
+
+- **`device`** needs `device_type` and `fitted_date` (`YYYY-MM-DD`).
+  `status` starts as `Active` and `status_reason` as `Not applicable`.
+  `fitted_by` defaults to the signed-in person and must be an active
+  email on the Staff tab. Dropdown values must match the Sheet exactly,
+  capitals included (for example `Prosthetic leg`, `Modular`).
+- **`changes`** may hold `device_type`, `side`, `level`, `construction`,
+  `fitted_date`, `status`, `status_reason`, `status_change_date` and
+  `notes`. `device_id` and `patient_id` are refused. `fitted_by`,
+  `created_by` and `created_at` are dropped without an error.
+  `last_updated_by` and `last_updated_at` are set on every save that
+  changes something.
+- Each saves an Audit Log row (`create_device` or `update_device`) naming
+  the device and the fields that changed, never their values.
+
+### Deploy order: backend, then the Sheet, then the page
+
+There are two pull requests. Merge the **backend** one first and the
+**patient page** one last. Between the deploy and the migration (steps 4
+to 8, a few minutes), an edit to the old Amputation level on the current
+patient page is refused, so do these steps in one sitting.
+
+1. Open a private window (**Ctrl+Shift+N**) and sign in to
+   https://script.google.com as blossworkflows@gmail.com only. Open the
+   Apps Script project **Amputee Rehab Tracker Backend**.
+2. On GitHub, when the backend pull request's **tests** and **lint** checks
+   are green, click **Merge pull request**.
+3. In the same private window, open the repo's `backend/Code.gs` on
+   GitHub (the **Code** tab, folder `backend`, file `Code.gs`, not anything
+   under `backend/tests/`), click the copy icon next to **Raw**. In the
+   Apps Script editor click `Code.gs` in the left list, press **Ctrl+A**,
+   **Ctrl+V**, then **Ctrl+S**.
+4. Click **Deploy**, then **Manage deployments**, select the deployment,
+   click the pencil (**Edit**), choose **New version**, type
+   `v11 amputation split and devices`, and click **Deploy**. The URL stays
+   the same.
+5. In the editor's function menu choose `setupDevicesTab` and press
+   **Run**. The Execution log ends with `"ok": true`,
+   `"created_tab": true`, `"created_table": true` and an empty
+   `"fitted_by_note"`. If the note is not empty, the tab still works; send
+   me the note.
+6. In the function menu choose `migratePatientAmputationFields` and press
+   **Run**. The log shows `"ok": true`, `"renamed_legacy_column": true`,
+   the three `"added_columns"`, `"split": 13` for the Demo Clinic, and a
+   `"needs_review"` list of patient_ids.
+7. Run `migratePatientAmputationFields` a second time. The log now says
+   `"split": 0` and the message "Nothing to split". That proves a re-run
+   is harmless.
+8. Check the Sheet (next section) before going on.
+9. On GitHub, when the patient page pull request's checks are green, click
+   **Merge pull request**. Wait two minutes, then check the page.
+
+### Checking the Sheet
+
+1. Open the Sheet **Amputee Rehab Tracker - Demo Clinic**, tab
+   **Patients**. Column M is now `amputation_level_legacy` with the old
+   values. Columns N, O and P are `amputation_side`, `amputation_level`
+   and `second_side_level`, filled for every patient.
+2. **DEMO Nomsa Dlamini** (old value `bilateral`) shows `Bilateral`,
+   `Not recorded`, `Not recorded`. Every other DEMO patient shows
+   `Not recorded` as the side, because the old column never held a side.
+3. Click a cell in column N: a dropdown offers the four sides. Type
+   `left` (lower case) and press Enter: the Sheet rejects it.
+4. Open the new **Devices** tab: a Table named **Devices** with 16
+   columns, the header row frozen, dropdowns on the category columns, and
+   a date picker on `fitted_date`.
+5. The **Audit Log** tab's newest row is `migrate_patients`.
+
+### Checking the page (after the second merge)
+
+1. Open https://bbabalwa-tech.github.io/amputee-rehab-tracker/ in a
+   private window, press **Ctrl+Shift+R**, sign in and open **DEMO Nomsa
+   Dlamini**.
+2. **Amputation and fitting** starts with the summary line "Bilateral:
+   Right level not recorded, Left level not recorded", then Side, Level
+   (right) and Second side level (left). Set the two levels with **Edit**.
+   The summary line updates.
+3. Open any other DEMO patient: Side shows Not recorded and there is no
+   Second side level. Set the side to Right.
+4. In **Devices**, press **Add device**, choose **Prosthetic leg**. Side
+   and Level fill in from the patient's amputation. Press **Save device**:
+   a coral-edged card shows it with its days in service.
+5. Press **Change status**, choose **Replacement needed** and **Socket no
+   longer fits**, press **Save**. The card stays, now with a yellow badge,
+   because the patient still wears it. In the Sheet's **Devices** tab,
+   `fitted_by` and `created_by` are unchanged and `last_updated_by` is your
+   email.
+6. Add another **Prosthetic leg** for the same side. The new one gets the
+   card and the old one moves to **Previous devices**.
+
+### If something goes wrong
+
+- **setupDevicesTab says "This range already holds a table"**: someone
+  converted the tab by hand. Run it again: it finds the Table and only
+  sets the fitted_by dropdown and widths.
+- **migratePatientAmputationFields says it has only some of the new
+  columns**: a header was typed by hand. Make row 1 match the message,
+  then run it again. It never overwrites a patient whose new columns
+  already hold something.
+- **The patient page says "Unknown action" when saving a device**: the
+  page was merged before the v11 deploy. Do steps 3 and 4 above.
 
 ## Adding and removing staff
 
