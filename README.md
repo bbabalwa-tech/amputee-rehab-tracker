@@ -145,7 +145,7 @@ Built so far:
   the patient page shows the current device as a card (with days in
   service), the device history with status badges, an **Add device** form
   and a **Change status** panel. Who fitted a device can never be changed
-  by an edit. 217 offline tests in all.
+  by an edit. 218 offline tests in all.
 
 The full V1 plan is in the
 [V1 build spec](https://claude.ai/artifact/Fm5Bq1CFFaVpWYRzLkySze).
