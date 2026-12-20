@@ -17,6 +17,9 @@
  *   updatePatient()         checks and saves changes to one patient's details
  *   updateFollowup()        checks and saves changes to one follow-up
  *   logAgainstFollowup()    logs a call against a follow-up that is already planned
+ *   addDevice()             saves one device (a prosthesis, walker, ...) for a patient
+ *   updateDevice()          checks and saves changes to one device, keeping who fitted it
+ *   getDevicesForPatient()  reads one patient's devices, newest fitted first
  *   getDashboardData()      reads both tabs and works out the dashboard numbers and lists
  *   scheduleFollowups()     daily job: adds each active patient's five standard follow-ups
  *   checkAccess_()          checks the sign-in token and the Staff tab
@@ -25,6 +28,8 @@
  *   migrateTextDatesToRealDates()      editor button, run once: Patients dates become real dates
  *   migrateFollowupDatesToRealDates()  editor button, run once: Followups dates become real dates
  *   migrateAuditLogTimestamps()        editor button, run once: Audit Log timestamps become real dates
+ *   migratePatientAmputationFields()   editor button, run once: amputation_level split into side and levels
+ *   setupDevicesTab()                  editor button, run once: builds the Devices tab as a Table
  *   installDailyScheduleTrigger()      editor button: runs scheduleFollowups every day at 06:00
  *   removeDailyScheduleTrigger()       editor button: stops the daily run
  *   setupStaffTab()         editor button: creates the Staff tab and adds the owner
@@ -54,6 +59,7 @@ const CONFIG = {
   FOLLOWUPS_TAB: "Followups",
   AUDIT_TAB: "Audit Log",
   STAFF_TAB: "Staff",
+  DEVICES_TAB: "Devices",
   TENANT_NAME: "Demo Clinic",
 
   // The OAuth client ID created in Google Cloud for the dashboard page (see
@@ -181,7 +187,6 @@ const FOLLOWUP_CHOICES = {
 // on 18 Dec 2026). addPatient() and updatePatient() check them before writing.
 const PATIENT_CHOICES = {
   gender: ["female", "male", "other", "prefer not to say"],
-  amputation_level: ["transtibial", "transfemoral", "bilateral", "upper limb", "other"],
   amputation_cause: [
     "diabetes",
     "trauma",
@@ -193,6 +198,189 @@ const PATIENT_CHOICES = {
   ],
   consent_signed: ["yes", "no"],
   status: ["active", "inactive", "deceased", "lost_to_follow_up"],
+};
+
+// ---------------------------------------------------------------------------
+// Amputation side and level (Session 13)
+// ---------------------------------------------------------------------------
+// Until Session 13 one column, amputation_level, held a single lower-case
+// word ("transtibial", "bilateral"). It could not say which side, or what
+// each side of a bilateral amputee had. Now three columns do:
+//
+//   amputation_side    Left, Right, Bilateral or Not recorded
+//   amputation_level   the level. For a Bilateral patient, the RIGHT side.
+//   second_side_level  only for a Bilateral patient: the LEFT side's level.
+//                      Blank for everyone else (the server clears it when
+//                      the side changes away from Bilateral).
+//
+// Unlike the other dropdowns, these values are saved exactly as written
+// here, capitals and all, because the Sheet's dropdowns show them that way.
+const AMPUTATION_SIDES = ["Left", "Right", "Bilateral", "Not recorded"];
+const AMPUTATION_LEVELS = [
+  "Transfemoral (above knee)",
+  "Through knee / Knee disarticulation",
+  "Transtibial (below knee)",
+  "Syme's / Ankle disarticulation",
+  "Hip disarticulation",
+  "Hemipelvectomy",
+  "Transradial (below elbow)",
+  "Transhumeral (above elbow)",
+  "Shoulder disarticulation",
+  "Other",
+  "Not recorded",
+];
+const AMPUTATION_CHOICES = {
+  amputation_side: AMPUTATION_SIDES,
+  amputation_level: AMPUTATION_LEVELS,
+  second_side_level: AMPUTATION_LEVELS,
+};
+// The side value that makes second_side_level apply.
+const BILATERAL = "Bilateral";
+// The answer for "we don't know yet". The migration uses it, and a nurse
+// can choose it on the patient page.
+const NOT_RECORDED = "Not recorded";
+
+// The old single column keeps its values for the record (the V1 spec asks
+// that nothing clinical is deleted), under this new header name. The
+// migration renames it. Nothing writes to it any more: addPatient and
+// updatePatient refuse it.
+const LEGACY_AMPUTATION_COLUMN = "amputation_level_legacy";
+
+// The old column's dropdown values. A caller still sending one of these as
+// amputation_level (for example an old copy of the patient page) is refused
+// with a message that says what to send instead, so the old shape can never
+// be saved silently into the new column.
+const LEGACY_AMPUTATION_VALUES = [
+  "transtibial",
+  "transfemoral",
+  "bilateral",
+  "upper limb",
+  "other",
+];
+
+// ---------------------------------------------------------------------------
+// Devices (Session 13)
+// ---------------------------------------------------------------------------
+// One row of the Devices tab is one device given to one patient: a
+// prosthetic leg or arm, a walker, crutches or a wheelchair. A patient can
+// have many over the years, so the tab is their device history. Columns, in
+// order. setupDevicesTab() writes these headers.
+const DEVICE_HEADERS = [
+  "device_id",
+  "patient_id",
+  "device_type",
+  "side",
+  "level",
+  "construction",
+  "fitted_date",
+  "fitted_by",
+  "status",
+  "status_reason",
+  "status_change_date",
+  "notes",
+  "created_by",
+  "created_at",
+  "last_updated_by",
+  "last_updated_at",
+];
+
+// The dropdown values for each device column that has one. Saved exactly as
+// written here (see AMPUTATION_CHOICES). setupDevicesTab() gives the tab
+// the same lists, so the Sheet and the server agree.
+const DEVICE_CHOICES = {
+  device_type: ["Prosthetic leg", "Prosthetic arm", "Walker", "Crutches", "Wheelchair", "Other"],
+  side: ["Left", "Right", "Bilateral set", "Not applicable"],
+  level: AMPUTATION_LEVELS.concat(["Not applicable"]),
+  // Modular (a frame of standard parts) or exoskeletal (one hard shell).
+  // Goxo, Visagie and Ned (2026) found 93% of recovered prostheses were
+  // modular, which matters because modular parts can be reused.
+  construction: ["Modular", "Exoskeletal", "Not recorded"],
+  status: [
+    "Active",
+    "Replacement needed",
+    "Abandoned",
+    "Recovered for recycling",
+    "Decommissioned",
+  ],
+  status_reason: [
+    "Socket no longer fits",
+    "Damaged components",
+    "Outgrew device",
+    "Residual limb volume changed",
+    "Skin damage or pain",
+    "Patient deceased",
+    "Not repairable",
+    "Other",
+    "Not applicable",
+  ],
+};
+
+// What a new device starts as when the caller leaves these out.
+const DEVICE_DEFAULTS = { status: "Active", status_reason: "Not applicable" };
+
+// Fields addDevice() needs every time (patient_id comes as its own argument).
+const DEVICE_REQUIRED_FIELDS = ["device_type", "fitted_date"];
+
+// Calendar-day columns of the Devices tab, and moments in time.
+const DEVICE_DATE_COLUMNS = {
+  dates: ["fitted_date", "status_change_date"],
+  timestamps: ["created_at", "last_updated_at"],
+};
+
+// Filled in by the server only. A caller's values for these are dropped
+// without an error, so nobody can fake an id, an author or a time.
+const DEVICE_SERVER_FILLED_FIELDS = [
+  "device_id",
+  "created_by",
+  "created_at",
+  "last_updated_by",
+  "last_updated_at",
+];
+
+// updateDevice() refuses these with an error: the device's own id, and the
+// patient it belongs to, so a device can never move to another patient.
+const DEVICE_LOCKED_FIELDS = ["device_id", "patient_id"];
+
+// Who fitted the device, and who first recorded it, and when. Like
+// completed_by on a follow-up (FOLLOWUP_AUTHOR_FIELDS), they are the
+// clinical signature on the record: a later edit never changes them, and
+// updateDevice() drops them without an error if a caller sends them. Who
+// made each edit is in last_updated_by and in the Audit Log.
+const DEVICE_AUTHOR_FIELDS = ["fitted_by", "created_by", "created_at"];
+
+// The only fields updateDevice() writes from what the caller sends.
+// fitted_by, created_by and created_at are left out on purpose (see above).
+const DEVICE_EDITABLE_FIELDS = [
+  "device_type",
+  "side",
+  "level",
+  "construction",
+  "fitted_date",
+  "status",
+  "status_reason",
+  "status_change_date",
+  "notes",
+];
+
+// Column widths (in pixels) setupDevicesTab() gives the Devices tab, so
+// every heading and its usual values can be read without dragging columns.
+const DEVICE_COLUMN_WIDTHS = {
+  device_id: 120,
+  patient_id: 120,
+  device_type: 140,
+  side: 120,
+  level: 230,
+  construction: 120,
+  fitted_date: 110,
+  fitted_by: 210,
+  status: 180,
+  status_reason: 210,
+  status_change_date: 150,
+  notes: 260,
+  created_by: 210,
+  created_at: 160,
+  last_updated_by: 210,
+  last_updated_at: 160,
 };
 
 // The Patients tab column that holds a number (kilometres). It must be above
@@ -313,7 +501,8 @@ function addPatient(patientData, actorEmail) {
     });
 
     // Step 3b: dropdown values, dates and the distance must be valid.
-    const valueProblem = checkPatientValues_(record);
+    const valueProblem =
+      checkPatientValues_(record) || checkSecondSide_(record, cleanText_(record.amputation_side));
     if (valueProblem) return { ok: false, error: valueProblem };
 
     record.patient_id = patientId;
@@ -541,9 +730,12 @@ function patientExists_(patientsSheet, patientId) {
  * @param {string} patientId   The patient_id to read.
  * @param {string} actorEmail  The signed-in staff member's email. Left out
  *   when run from the editor, where the owner's email is used instead.
- * @return {Object} { ok: true, patient } where patient has every Patients tab
- *   column plus "followups": that patient's follow-up rows, newest scheduled
- *   date first. Or { ok: false, error }.
+ * @return {Object} { ok: true, patient, staff_emails, devices_tab_missing }
+ *   where patient has every Patients tab column plus "followups": that
+ *   patient's follow-up rows, newest scheduled date first, and "devices":
+ *   their rows of the Devices tab, newest fitted date first (see
+ *   getDevicesForPatient). staff_emails lists the active staff, for the Add
+ *   device form. Or { ok: false, error }.
  */
 function getPatient(patientId, actorEmail) {
   try {
@@ -566,8 +758,12 @@ function getPatient(patientId, actorEmail) {
       });
     sortFollowupsNewestFirst_(followups);
 
+    const devices = getDevicesForPatient(id);
+    if (!devices.ok) return devices;
+
     const patient = rowForPage_(found, PATIENT_DATE_COLUMNS, timeZone);
     patient.followups = followups;
+    patient.devices = devices.devices;
 
     // Only the fact of the read goes in the log, never the details shown.
     appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
@@ -582,10 +778,19 @@ function getPatient(patientId, actorEmail) {
         "): opened the patient record with " +
         followups.length +
         " follow-up" +
-        (followups.length === 1 ? "" : "s"),
+        (followups.length === 1 ? "" : "s") +
+        " and " +
+        plural_(devices.devices.length, "device"),
     });
 
-    return { ok: true, patient: patient };
+    // staff_emails is the list the Add device form's "Fitted by" dropdown
+    // offers (only active staff can be named as the fitter).
+    return {
+      ok: true,
+      patient: patient,
+      staff_emails: activeStaffEmails_(spreadsheet),
+      devices_tab_missing: devices.devices_tab_missing,
+    };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -636,6 +841,11 @@ function sortFollowupsNewestFirst_(followups) {
  *  - full_name and primary_phone cannot be emptied.
  *  - Dropdown fields must hold one of the tab's dropdown values, dates must
  *    be written as YYYY-MM-DD, and distance_to_clinic_km must be above 0.
+ *  - The amputation fields follow checkAmputationValues_: the old single
+ *    amputation_level values and the amputation_level_legacy column are
+ *    refused. second_side_level is only for a Bilateral side, and when
+ *    amputation_side changes away from Bilateral the saved second side is
+ *    cleared in the same save (the Audit Log row names both fields).
  *  - Sending a field with an empty value ("") empties that cell.
  *
  * @param {string} patientId   The patient to change.
@@ -728,6 +938,25 @@ function updatePatient(patientId, changes, actorEmail) {
       PATIENT_DATE_COLUMNS,
       timeZone
     );
+
+    // Step 6b: second_side_level only goes with a Bilateral side. When the
+    // side changes away from Bilateral, the saved second side is cleared in
+    // the same save, so it can never describe a side the patient no
+    // longer has.
+    const sideAfter =
+      fields.indexOf("amputation_side") !== -1
+        ? record.amputation_side
+        : cleanText_(before.amputation_side);
+    const sideProblem = checkSecondSide_(record, sideAfter);
+    if (sideProblem) return { ok: false, error: sideProblem };
+    if (
+      sideAfter !== BILATERAL &&
+      fields.indexOf("second_side_level") === -1 &&
+      !isBlank_(before.second_side_level)
+    ) {
+      record.second_side_level = "";
+      fields.push("second_side_level");
+    }
 
     // Step 7: keep only the fields whose value really changes.
     const changed = fields.filter(function (field) {
@@ -1154,7 +1383,7 @@ function updateFollowupRow_(followupId, changes, actorEmail, options) {
  * number), or a message naming the first problem. Blank fields are skipped.
  */
 function checkPatientValues_(record) {
-  const choiceProblem = checkChoices_(record, PATIENT_CHOICES);
+  const choiceProblem = checkChoices_(record, PATIENT_CHOICES) || checkAmputationValues_(record);
   if (choiceProblem) return choiceProblem;
 
   const dateFields = PATIENT_DATE_COLUMNS.dates;
@@ -1174,6 +1403,75 @@ function checkPatientValues_(record) {
       return PATIENT_DISTANCE_FIELD + " must be a number of kilometres above 0, for example 12.5.";
     }
     record[PATIENT_DISTANCE_FIELD] = km;
+  }
+  return "";
+}
+
+/**
+ * Checks the three amputation fields (see AMPUTATION_CHOICES), for
+ * addPatient and updatePatient. Returns "" when all is well, or a message.
+ *  - The old column (amputation_level_legacy) is refused: it is kept only
+ *    as a record of what was there before Session 13.
+ *  - An old single value in amputation_level ("transtibial", "bilateral",
+ *    ...) is refused with a message that says what to send instead.
+ *  - Each value must match a dropdown value exactly, capitals included.
+ * Whether second_side_level is allowed depends on the side, which for an
+ * edit may already be saved, so that rule is in checkSecondSide_.
+ */
+function checkAmputationValues_(record) {
+  if (Object.prototype.hasOwnProperty.call(record, LEGACY_AMPUTATION_COLUMN)) {
+    return (
+      LEGACY_AMPUTATION_COLUMN +
+      " keeps the amputation level as it was before the split, for the record, and cannot be " +
+      "changed. Send amputation_side, amputation_level and second_side_level instead."
+    );
+  }
+  const level = cleanText_(record.amputation_level);
+  if (LEGACY_AMPUTATION_VALUES.indexOf(level) !== -1) {
+    return (
+      'amputation_level no longer takes the old single value "' +
+      level +
+      '". Send amputation_side (' +
+      AMPUTATION_SIDES.join(", ") +
+      ") and amputation_level from the detailed list, for example " +
+      '"Transtibial (below knee)".'
+    );
+  }
+  return checkExactChoices_(record, AMPUTATION_CHOICES);
+}
+
+/**
+ * second_side_level is only for a patient whose amputation_side is
+ * Bilateral. sideAfter is the side once the change is saved. Returns a
+ * message when a level is sent for any other side, else "".
+ */
+function checkSecondSide_(record, sideAfter) {
+  if (sideAfter === BILATERAL || isBlank_(record.second_side_level)) return "";
+  return (
+    'second_side_level is only for a patient whose amputation_side is "' +
+    BILATERAL +
+    '". Leave it empty, or set amputation_side to ' +
+    BILATERAL +
+    " in the same change."
+  );
+}
+
+/**
+ * Like checkChoices_, for dropdowns whose values keep their capitals
+ * (AMPUTATION_CHOICES, DEVICE_CHOICES). Each value that is filled in must be
+ * one of its list exactly, after trimming spaces. Returns "" (and trims the
+ * values in place) or a message naming the first field that is not.
+ */
+function checkExactChoices_(record, choices) {
+  const fields = Object.keys(choices);
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (isBlank_(record[field])) continue;
+    const value = cleanText_(record[field]);
+    if (choices[field].indexOf(value) === -1) {
+      return field + " must be one of: " + choices[field].join("; ") + ".";
+    }
+    record[field] = value;
   }
   return "";
 }
@@ -1280,6 +1578,381 @@ function rowForPage_(row, columns, timeZone) {
     }
   });
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// 3d. Devices: add, change and read a patient's devices (Session 13)
+// ---------------------------------------------------------------------------
+/**
+ * Saves one new device for a patient to the Devices tab and records it in
+ * the Audit Log.
+ *
+ * The rules:
+ *  - device_type and fitted_date are required. fitted_date is a date written
+ *    as YYYY-MM-DD.
+ *  - Dropdown fields must be one of DEVICE_CHOICES exactly.
+ *  - status starts as "Active" and status_reason as "Not applicable" when
+ *    they are left out.
+ *  - fitted_by is who fitted the device. It defaults to the signed-in staff
+ *    member, and must be an active member of the Staff tab.
+ *  - device_id, created_by, created_at, last_updated_by and last_updated_at
+ *    are filled by the server. Values sent for them are dropped.
+ *  - The patient must exist.
+ *
+ * The row is written inside the Devices Table (appendRowKeepingTable_), so
+ * it gets the Table's dropdowns, date columns and banding.
+ *
+ * @param {string} patientId   The patient the device belongs to.
+ * @param {Object} deviceData  Devices tab column names and values, for
+ *   example { device_type: "Prosthetic leg", side: "Left",
+ *   level: "Transtibial (below knee)", construction: "Modular",
+ *   fitted_date: "2026-11-04" }.
+ * @param {string} actorEmail  The signed-in staff member's email. Left out
+ *   when run from the editor, where the owner's email is used instead.
+ * @return {Object} { ok: true, device_id, device } (plus format_note when
+ *   the row was saved but a date display format could not be set), or
+ *   { ok: false, error }.
+ */
+function addDevice(patientId, deviceData, actorEmail) {
+  try {
+    // Step 1: the request's shape.
+    const id = cleanText_(patientId);
+    if (!id) return { ok: false, error: "patient_id is required." };
+    if (!deviceData || typeof deviceData !== "object" || Array.isArray(deviceData)) {
+      return { ok: false, error: "device must be an object with device fields." };
+    }
+
+    // Step 2: copy the caller's fields, dropping the ones the server fills.
+    // patient_id comes from its own argument, so a device cannot be filed
+    // under a different patient by a second patient_id inside it.
+    const record = {};
+    const fields = Object.keys(deviceData).filter(function (field) {
+      return DEVICE_SERVER_FILLED_FIELDS.indexOf(field) === -1 && field !== "patient_id";
+    });
+    const unknown = fields.filter(function (field) {
+      return DEVICE_HEADERS.indexOf(field) === -1;
+    });
+    if (unknown.length > 0) {
+      return { ok: false, error: "Not a column on the Devices tab: " + unknown.join(", ") + "." };
+    }
+    const tidyProblem = copyDeviceValues_(deviceData, fields, record);
+    if (tidyProblem) return { ok: false, error: tidyProblem };
+    Object.keys(DEVICE_DEFAULTS).forEach(function (field) {
+      if (isBlank_(record[field])) record[field] = DEVICE_DEFAULTS[field];
+    });
+
+    // Step 3: required fields, then dropdown values and dates.
+    const missing = ["patient_id"].concat(DEVICE_REQUIRED_FIELDS).filter(function (field) {
+      return field === "patient_id" ? !id : isBlank_(record[field]);
+    });
+    if (missing.length > 0) {
+      return { ok: false, error: "Missing required field(s): " + missing.join(", ") + "." };
+    }
+    const valueProblem = checkExactChoices_(record, DEVICE_CHOICES) || checkDeviceDates_(record);
+    if (valueProblem) return { ok: false, error: valueProblem };
+
+    // Step 4: the patient must exist, and fitted_by must be on the Staff tab.
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    if (!patientExists_(getTab_(spreadsheet, CONFIG.PATIENTS_TAB), id)) {
+      return patientNotFound_(id);
+    }
+    const userEmail = actorEmail || Session.getEffectiveUser().getEmail();
+    record.fitted_by = normaliseEmail_(isBlank_(record.fitted_by) ? userEmail : record.fitted_by);
+    if (activeStaffEmails_(spreadsheet).indexOf(record.fitted_by) === -1) {
+      return {
+        ok: false,
+        error: "fitted_by must be the email of an active member of the Staff tab.",
+      };
+    }
+
+    // Step 5: server-filled fields. last_updated_by and last_updated_at
+    // stay empty until the first change through updateDevice.
+    const now = new Date().toISOString();
+    const deviceId = Utilities.getUuid();
+    record.device_id = deviceId;
+    record.patient_id = id;
+    record.created_by = normaliseEmail_(userEmail);
+    record.created_at = now;
+
+    // Step 6: write the device row inside the Table, then the audit row. The
+    // audit row names the device, never its details.
+    const devicesSheet = getTab_(spreadsheet, CONFIG.DEVICES_TAB);
+    const formatNote = appendRowKeepingTable_(spreadsheet, devicesSheet, record, "device_id");
+    appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+      timestamp: now,
+      user_email: userEmail,
+      action: "create_device",
+      patient_id: id,
+      tab_affected: CONFIG.DEVICES_TAB,
+      details: "addDevice (" + CONFIG.TENANT_NAME + "): device " + deviceId,
+    });
+
+    const answer = { ok: true, device_id: deviceId, device: record };
+    if (formatNote) answer.format_note = formatNote;
+    return answer;
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Saves changes to one device on the Devices tab, for example marking it
+ * "Replacement needed" because the socket no longer fits. It works like
+ * updateFollowup: only the cells that really change are written, and the
+ * Audit Log row names the fields that changed, never their values.
+ *
+ * The rules:
+ *  - device_id and patient_id cannot be changed. A request that tries is
+ *    refused.
+ *  - fitted_by, created_by and created_at cannot be changed either: they are
+ *    the clinical signature of whoever fitted and recorded the device. If a
+ *    caller sends them (or last_updated_by and last_updated_at, which the
+ *    server fills), they are dropped without an error.
+ *  - Only the fields in DEVICE_EDITABLE_FIELDS are accepted.
+ *  - device_type and fitted_date cannot be emptied, dropdown fields must be
+ *    one of DEVICE_CHOICES exactly, and dates must be YYYY-MM-DD.
+ *  - Every save that changes something sets last_updated_by (the signed-in
+ *    person) and last_updated_at (now).
+ *
+ * @param {string} deviceId    The device to change.
+ * @param {Object} changes     Column names and new values, for example
+ *   { status: "Replacement needed", status_reason: "Socket no longer fits",
+ *     status_change_date: "2026-12-20" }.
+ * @param {string} actorEmail  The signed-in staff member's email. Left out
+ *   when run from the editor, where the owner's email is used instead.
+ * @return {Object} { ok: true, changed_fields, device } (plus format_note),
+ *   or { ok: false, error } (with code "not_found" for an unknown device_id).
+ */
+function updateDevice(deviceId, changes, actorEmail) {
+  try {
+    // Step 1: the request's shape.
+    const id = cleanText_(deviceId);
+    if (!id) return { ok: false, error: "device_id is required." };
+    if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
+      return { ok: false, error: "changes must be an object of column names and new values." };
+    }
+
+    // Step 2: refuse the two fields that say which device and whose it is,
+    // drop the signature and server-filled fields, and refuse anything else
+    // that is not on the list of editable fields.
+    const locked = Object.keys(changes).filter(function (field) {
+      return DEVICE_LOCKED_FIELDS.indexOf(field) !== -1;
+    });
+    if (locked.length > 0) {
+      return { ok: false, error: "These fields cannot be changed: " + locked.join(", ") + "." };
+    }
+    const fields = Object.keys(changes).filter(function (field) {
+      return (
+        DEVICE_AUTHOR_FIELDS.indexOf(field) === -1 &&
+        DEVICE_SERVER_FILLED_FIELDS.indexOf(field) === -1
+      );
+    });
+    if (fields.length === 0) {
+      return { ok: false, error: "changes is empty: send at least one field to change." };
+    }
+    const notEditable = fields.filter(function (field) {
+      return DEVICE_EDITABLE_FIELDS.indexOf(field) === -1;
+    });
+    if (notEditable.length > 0) {
+      return {
+        ok: false,
+        error: "Not a device field that can be changed: " + notEditable.join(", ") + ".",
+      };
+    }
+
+    // Step 3: tidy and check the new values.
+    const record = {};
+    const tidyProblem = copyDeviceValues_(changes, fields, record);
+    if (tidyProblem) return { ok: false, error: tidyProblem };
+    const emptied = DEVICE_REQUIRED_FIELDS.filter(function (field) {
+      return record[field] === "";
+    });
+    if (emptied.length > 0) {
+      return { ok: false, error: "These fields cannot be left empty: " + emptied.join(", ") + "." };
+    }
+    const valueProblem = checkExactChoices_(record, DEVICE_CHOICES) || checkDeviceDates_(record);
+    if (valueProblem) return { ok: false, error: valueProblem };
+
+    // Step 4: find the device's row.
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const sheet = getTab_(spreadsheet, CONFIG.DEVICES_TAB);
+    const headers = getHeaders_(sheet);
+    const rowNumber = findRowNumber_(sheet, headers, "device_id", id);
+    if (!rowNumber) {
+      return {
+        ok: false,
+        code: "not_found",
+        error: "No device with device_id " + id + " was found on the Devices tab.",
+      };
+    }
+    const timeZone = spreadsheet.getSpreadsheetTimeZone();
+    const before = rowForPage_(
+      rowValuesAsObject_(sheet, headers, rowNumber),
+      DEVICE_DATE_COLUMNS,
+      timeZone
+    );
+
+    // Step 5: keep only the fields whose value really changes.
+    const changed = fields.filter(function (field) {
+      return String(before[field]) !== String(record[field]);
+    });
+    if (changed.length === 0) return { ok: true, changed_fields: [], device: before };
+
+    // Step 6: write the changed cells and who changed them, then save.
+    const now = new Date().toISOString();
+    const userEmail = actorEmail || Session.getEffectiveUser().getEmail();
+    record.last_updated_by = normaliseEmail_(userEmail);
+    record.last_updated_at = now;
+    const toWrite = changed.concat(["last_updated_by", "last_updated_at"]);
+    toWrite.forEach(function (field) {
+      sheet
+        .getRange(rowNumber, headers.indexOf(field) + 1, 1, 1)
+        .setValues([[toCellValue_(record[field], timeZone)]]);
+    });
+    try {
+      SpreadsheetApp.flush();
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          "Nothing was changed, because Google Sheets refused the update: " +
+          (err && err.message ? err.message : err),
+      };
+    }
+
+    // Step 7: the audit row names the device and the fields, never values.
+    appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+      timestamp: now,
+      user_email: userEmail,
+      action: "update_device",
+      patient_id: cleanText_(before.patient_id),
+      tab_affected: CONFIG.DEVICES_TAB,
+      details:
+        "updateDevice (" +
+        CONFIG.TENANT_NAME +
+        "): device " +
+        id +
+        " changed " +
+        changed.join(", "),
+    });
+
+    // Step 8: date cells show as dd/mm/yyyy, last_updated_at as a timestamp.
+    const formatNote = formatWrittenCells_(
+      sheet,
+      headers,
+      rowNumber,
+      toWrite,
+      DEVICE_DATE_COLUMNS,
+      typedColumnsOnTab_(spreadsheet, sheet)
+    );
+    const answer = {
+      ok: true,
+      changed_fields: changed,
+      device: rowForPage_(
+        rowValuesAsObject_(sheet, headers, rowNumber),
+        DEVICE_DATE_COLUMNS,
+        timeZone
+      ),
+    };
+    if (formatNote) answer.format_note = formatNote;
+    return answer;
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Every device on the Devices tab for one patient, newest fitted_date first
+ * (the same fitted_date: the one recorded last first), as the page shows
+ * them. Dates come back as YYYY-MM-DD text, like getPatient's.
+ *
+ * It only reads. getPatient calls it, and getPatient's view_patient row in
+ * the Audit Log covers this read too. When the Devices tab does not exist
+ * yet (before setupDevicesTab has been run), the list is empty and
+ * devices_tab_missing is true, so the patient page still opens.
+ *
+ * @param {string} patientId  The patient whose devices to read.
+ * @return {Object} { ok: true, devices, devices_tab_missing } or { ok: false, error }.
+ */
+function getDevicesForPatient(patientId) {
+  try {
+    const id = cleanText_(patientId);
+    if (!id) return { ok: false, error: "patient_id is required." };
+    const spreadsheet = SpreadsheetApp.openById(CONFIG.SHEET_ID);
+    const sheet = spreadsheet.getSheetByName(CONFIG.DEVICES_TAB);
+    if (!sheet) return { ok: true, devices: [], devices_tab_missing: true };
+    const timeZone = spreadsheet.getSpreadsheetTimeZone();
+    const devices = getRowsAsObjects_(sheet)
+      .filter(function (d) {
+        return cleanText_(d.patient_id) === id;
+      })
+      .map(function (d) {
+        return rowForPage_(d, DEVICE_DATE_COLUMNS, timeZone);
+      });
+    // "YYYY-MM-DD" and UTC timestamps sort in date order as text.
+    devices.sort(function (a, b) {
+      const keys = ["fitted_date", "created_at"];
+      for (let i = 0; i < keys.length; i++) {
+        const x = String(a[keys[i]] || "");
+        const y = String(b[keys[i]] || "");
+        if (x !== y) return x < y ? 1 : -1;
+      }
+      return 0;
+    });
+    return { ok: true, devices: devices, devices_tab_missing: false };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * Copies the named fields from what the caller sent into record, tidied:
+ * text is trimmed, empty values become "". Anything that is not text or a
+ * number is refused. Returns "" or a message.
+ */
+function copyDeviceValues_(source, fields, record) {
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    const value = source[field];
+    if (value !== null && value !== undefined && typeof value === "object") {
+      return field + " must be text.";
+    }
+    record[field] = isBlank_(value) ? "" : String(value).trim();
+  }
+  return "";
+}
+
+/** The Devices date fields that are filled in must be real dates written as YYYY-MM-DD. */
+function checkDeviceDates_(record) {
+  const dates = DEVICE_DATE_COLUMNS.dates;
+  for (let i = 0; i < dates.length; i++) {
+    const field = dates[i];
+    if (isBlank_(record[field])) continue;
+    if (!parseIsoDay_(cleanText_(record[field]))) {
+      return field + " must be a date written as YYYY-MM-DD, for example 2026-12-18.";
+    }
+  }
+  return "";
+}
+
+/**
+ * The emails of everyone with active "yes" on the Staff tab, lower case,
+ * plus the owner (who is always let in, see CONFIG.OWNER_EMAIL). These are
+ * the people who can be named as fitted_by.
+ */
+function activeStaffEmails_(spreadsheet) {
+  const staffSheet = spreadsheet.getSheetByName(CONFIG.STAFF_TAB);
+  const members = staffSheet ? getRowsAsObjects_(staffSheet) : [];
+  const emails = members
+    .filter(function (m) {
+      return cleanText_(m.active).toLowerCase() === "yes" && !isBlank_(m.email);
+    })
+    .map(function (m) {
+      return normaliseEmail_(m.email);
+    });
+  const owner = normaliseEmail_(CONFIG.OWNER_EMAIL);
+  if (emails.indexOf(owner) === -1) emails.push(owner);
+  return emails;
 }
 
 // ---------------------------------------------------------------------------
@@ -2101,6 +2774,12 @@ function handleRequest_(body) {
     if (request.action === "logAgainstFollowup") {
       return logAgainstFollowup(request.followup_id, request.contact, access.email);
     }
+    if (request.action === "addDevice") {
+      return addDevice(request.patient_id, request.device, access.email);
+    }
+    if (request.action === "updateDevice") {
+      return updateDevice(request.device_id, request.changes, access.email);
+    }
     // No action at all means addPatient: that is how requests looked before
     // there was more than one way to write, so older callers keep working.
     if (request.action === "addPatient" || isBlank_(request.action)) {
@@ -2109,7 +2788,7 @@ function handleRequest_(body) {
     return refusal_(
       "bad_request",
       'Unknown action. Use "getDashboard", "addPatient", "addFollowup", "getPatient", ' +
-        '"updatePatient", "updateFollowup" or "logAgainstFollowup".'
+        '"updatePatient", "updateFollowup", "logAgainstFollowup", "addDevice" or "updateDevice".'
     );
   } catch (err) {
     // For example Google's token service or the Sheet could not be reached.
@@ -2334,6 +3013,481 @@ function writeRuns_(sheet, columnNumber, changes) {
 }
 
 // ---------------------------------------------------------------------------
+// 7a. Amputation side and level split (Session 13, run once from the editor)
+// ---------------------------------------------------------------------------
+/**
+ * Run this once from the Apps Script editor after deploying v11. It turns
+ * the old single amputation_level column into the three columns described
+ * at AMPUTATION_CHOICES, without losing anything:
+ *
+ *  1. The old amputation_level header is renamed amputation_level_legacy.
+ *     Its values stay exactly as they were, for the record.
+ *  2. Three new columns are inserted right after it: amputation_side,
+ *     amputation_level and second_side_level, each with its dropdown
+ *     (any other value is rejected by the Sheet).
+ *  3. Each patient's old value is read and written into the new columns
+ *     (see splitLegacyAmputation_). Anything it cannot read becomes
+ *     "Not recorded", for a nurse to fix on the patient page.
+ *
+ * Safe to run again: steps 1 and 2 are skipped once done, and a patient
+ * whose new columns already hold anything (from an earlier run, or a nurse's
+ * edit) is never touched. A second run therefore changes nothing.
+ *
+ * One Audit Log row records the run: how many patients were split and how
+ * many need a nurse to check them. It names no patient and no value.
+ *
+ * @return {Object} { ok: true, renamed_legacy_column, added_columns,
+ *   split, already_done, needs_review } where needs_review lists the
+ *   patient_id of every patient with "Not recorded" in a new column, or
+ *   { ok: false, error }.
+ */
+function migratePatientAmputationFields() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(SCHEDULE.LOCK_WAIT_MS)) {
+    const busy = {
+      ok: false,
+      error: "Another save or run was busy. Nothing changed: run it again.",
+    };
+    Logger.log(JSON.stringify(busy));
+    return busy;
+  }
+  try {
+    const result = runAmputationMigration_(
+      SpreadsheetApp.openById(CONFIG.SHEET_ID),
+      Session.getEffectiveUser().getEmail(),
+      new Date().toISOString()
+    );
+    Logger.log(JSON.stringify(result, null, 2));
+    return result;
+  } catch (err) {
+    const failed = { ok: false, error: String(err && err.message ? err.message : err) };
+    Logger.log(JSON.stringify(failed));
+    return failed;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * The work behind migratePatientAmputationFields(), with who and when passed
+ * in so the offline tests can check exactly what is written.
+ */
+function runAmputationMigration_(spreadsheet, actorEmail, now) {
+  const sheet = getTab_(spreadsheet, CONFIG.PATIENTS_TAB);
+  const newColumns = Object.keys(AMPUTATION_CHOICES);
+  let headers = getHeaders_(sheet);
+
+  // Step 1: rename the old column, unless an earlier run already did.
+  let renamed = false;
+  if (headers.indexOf(LEGACY_AMPUTATION_COLUMN) === -1) {
+    if (headers.indexOf("amputation_side") !== -1) {
+      return {
+        ok: false,
+        error:
+          "The Patients tab has amputation_side but no " +
+          LEGACY_AMPUTATION_COLUMN +
+          " column, so this does not look like the tab the migration expects. Nothing changed.",
+      };
+    }
+    const oldIndex = headers.indexOf("amputation_level");
+    if (oldIndex === -1) {
+      return {
+        ok: false,
+        error: "The Patients tab has no amputation_level column to split. Nothing changed.",
+      };
+    }
+    sheet.getRange(1, oldIndex + 1, 1, 1).setValues([[LEGACY_AMPUTATION_COLUMN]]);
+    renamed = true;
+    headers = getHeaders_(sheet);
+  }
+
+  // Step 2: add the three new columns right after the old one, unless they
+  // are there. All three are added together, so either none or all exist.
+  const added = newColumns.filter(function (name) {
+    return headers.indexOf(name) === -1;
+  });
+  if (added.length !== 0 && added.length !== newColumns.length) {
+    return {
+      ok: false,
+      error:
+        "The Patients tab has only some of the new columns (missing: " +
+        added.join(", ") +
+        "). Add the missing headers by hand, or remove the others, then run this again.",
+    };
+  }
+  if (added.length > 0) {
+    const legacyColumn = headers.indexOf(LEGACY_AMPUTATION_COLUMN) + 1;
+    sheet.insertColumnsAfter(legacyColumn, newColumns.length);
+    sheet.getRange(1, legacyColumn + 1, 1, newColumns.length).setValues([newColumns]);
+    headers = getHeaders_(sheet);
+  }
+
+  // Step 3: the dropdowns. Set on every run, so a run also repairs a
+  // dropdown someone changed by hand.
+  newColumns.forEach(function (name) {
+    setListDropdown_(sheet, headers.indexOf(name) + 1, AMPUTATION_CHOICES[name]);
+  });
+
+  // Step 4: split each patient's old value. The whole block of the four
+  // columns is read in one call and written back in one call.
+  const legacyIndex = headers.indexOf(LEGACY_AMPUTATION_COLUMN);
+  const idIndex = headers.indexOf("patient_id");
+  const lastRow = sheet.getLastRow();
+  const counts = { split: 0, already_done: 0 };
+  const needsReview = [];
+  if (lastRow >= 2) {
+    const block = sheet.getRange(2, legacyIndex + 1, lastRow - 1, 4).getValues();
+    const ids = sheet.getRange(2, idIndex + 1, lastRow - 1, 1).getValues();
+    const updated = block.map(function (row, i) {
+      const id = cleanText_(ids[i][0]);
+      if (!id) return row.slice(1); // an empty row: leave it empty
+      const current = row.slice(1);
+      const filled = current.some(function (value) {
+        return !isBlank_(value);
+      });
+      let split;
+      if (filled) {
+        counts.already_done++;
+        split = current.map(cleanText_);
+      } else {
+        counts.split++;
+        const parts = splitLegacyAmputation_(row[0]);
+        split = [parts.amputation_side, parts.amputation_level, parts.second_side_level];
+      }
+      if (split.indexOf(NOT_RECORDED) !== -1) needsReview.push(id);
+      return filled ? current : split;
+    });
+    // Columns after the old one hold the three new values. Only written when
+    // something was split, so a second run writes nothing at all.
+    if (counts.split > 0) {
+      sheet.getRange(2, legacyIndex + 2, updated.length, 3).setValues(updated);
+    }
+  }
+  SpreadsheetApp.flush();
+
+  appendByHeaders_(getTab_(spreadsheet, CONFIG.AUDIT_TAB), {
+    timestamp: now,
+    user_email: actorEmail,
+    action: "migrate_patients",
+    patient_id: "",
+    tab_affected: CONFIG.PATIENTS_TAB,
+    details:
+      "migratePatientAmputationFields (" +
+      CONFIG.TENANT_NAME +
+      "): split amputation_level into amputation_side, amputation_level and second_side_level for " +
+      plural_(counts.split, "patient") +
+      "; " +
+      plural_(needsReview.length, "patient") +
+      " with Not recorded to check",
+  });
+
+  return {
+    ok: true,
+    renamed_legacy_column: renamed,
+    added_columns: added,
+    split: counts.split,
+    already_done: counts.already_done,
+    needs_review: needsReview,
+    message:
+      counts.split === 0
+        ? "Nothing to split: every patient already has the new amputation fields."
+        : "Split " +
+          plural_(counts.split, "patient") +
+          ". Open each patient in needs_review on the patient page and fill in what is Not recorded.",
+  };
+}
+
+/**
+ * Reads one old amputation_level value and returns the three new fields:
+ * { amputation_side, amputation_level, second_side_level }.
+ *
+ * It understands the old dropdown values ("transtibial", "transfemoral",
+ * "bilateral", "upper limb", "other") and the usual ways people write a
+ * level by hand: "Left transtibial", "below knee", "Right AK", "bilateral
+ * transfemoral", "R transfemoral, L transtibial". What it cannot read
+ * becomes "Not recorded", never a guess:
+ *
+ *   "transtibial"                    Not recorded / Transtibial (below knee) / blank
+ *   "Left below knee"                Left / Transtibial (below knee) / blank
+ *   "bilateral"                      Bilateral / Not recorded / Not recorded
+ *   "bilateral transfemoral"         Bilateral / Transfemoral / Transfemoral
+ *   "R transfemoral, L transtibial"  Bilateral / Transfemoral / Transtibial
+ *   "upper limb", "", "knee"         Not recorded / Not recorded / blank
+ *
+ * second_side_level is only filled for a Bilateral patient. For a
+ * Bilateral patient, amputation_level is the right side and
+ * second_side_level the left side.
+ */
+function splitLegacyAmputation_(value) {
+  const text = cleanText_(value).toLowerCase();
+  const notRecorded = {
+    amputation_side: NOT_RECORDED,
+    amputation_level: NOT_RECORDED,
+    second_side_level: "",
+  };
+  if (!text) return notRecorded;
+  if (text === "other") {
+    return { amputation_side: NOT_RECORDED, amputation_level: "Other", second_side_level: "" };
+  }
+
+  // Read each part ("R transfemoral, L transtibial" has two) for its side
+  // and level.
+  const parts = text.split(/[,;/&+]|\band\b/).map(function (part) {
+    return { side: readSide_(part), level: readLevel_(part) };
+  });
+  const sides = parts
+    .map(function (p) {
+      return p.side;
+    })
+    .filter(Boolean);
+  const levels = parts
+    .map(function (p) {
+      return p.level;
+    })
+    .filter(Boolean);
+  const bilateral =
+    sides.indexOf(BILATERAL) !== -1 ||
+    (sides.indexOf("Left") !== -1 && sides.indexOf("Right") !== -1);
+
+  if (!bilateral) {
+    return {
+      amputation_side: sides[0] || NOT_RECORDED,
+      amputation_level: levels[0] || NOT_RECORDED,
+      second_side_level: "",
+    };
+  }
+
+  // Bilateral: amputation_level is the right side, second_side_level the
+  // left. A level written against a side goes to that side; one level for
+  // "bilateral" alone is taken as both sides.
+  const levelFor = function (side) {
+    const match = parts.filter(function (p) {
+      return p.side === side && p.level;
+    })[0];
+    return match ? match.level : "";
+  };
+  const right = levelFor("Right");
+  const left = levelFor("Left");
+  const both = !right && !left && levels.length === 1 ? levels[0] : "";
+  return {
+    amputation_side: BILATERAL,
+    amputation_level: right || both || NOT_RECORDED,
+    second_side_level: left || both || NOT_RECORDED,
+  };
+}
+
+/** The side named in a piece of text, or "" when none is. */
+function readSide_(text) {
+  if (/\bbilateral\b|\bboth\b|\bdouble\b/.test(text)) return BILATERAL;
+  if (/\bleft\b|^\s*l\b/.test(text)) return "Left";
+  if (/\bright\b|^\s*r\b/.test(text)) return "Right";
+  return "";
+}
+
+/**
+ * The amputation level named in a piece of text, or "" when none is. The
+ * more specific names are checked first ("knee disarticulation" before
+ * "knee", "hip disarticulation" before anything with "hip").
+ */
+function readLevel_(text) {
+  const patterns = [
+    ["Hemipelvectomy", /hemipelvectomy/],
+    ["Hip disarticulation", /hip disartic/],
+    ["Through knee / Knee disarticulation", /knee disartic|through[ -]knee/],
+    ["Syme's / Ankle disarticulation", /syme|ankle disartic/],
+    ["Shoulder disarticulation", /shoulder disartic/],
+    ["Transfemoral (above knee)", /transfemoral|trans-femoral|above[ -]knee|\baka?\b/],
+    ["Transtibial (below knee)", /transtibial|trans-tibial|below[ -]knee|\bbka?\b/],
+    ["Transhumeral (above elbow)", /transhumeral|trans-humeral|above[ -]elbow/],
+    ["Transradial (below elbow)", /transradial|trans-radial|below[ -]elbow/],
+  ];
+  for (let i = 0; i < patterns.length; i++) {
+    if (patterns[i][1].test(text)) return patterns[i][0];
+  }
+  return "";
+}
+
+/**
+ * Gives one column of a tab (every row under the header) a dropdown that
+ * only accepts the values in list. Values typed by hand that are not on the
+ * list are rejected by the Sheet.
+ */
+function setListDropdown_(sheet, columnNumber, list) {
+  const rule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(list, true)
+    .setAllowInvalid(false)
+    .build();
+  sheet.getRange(2, columnNumber, sheet.getMaxRows() - 1, 1).setDataValidation(rule);
+}
+
+// ---------------------------------------------------------------------------
+// 7b. Devices tab setup (Session 13, run once from the editor)
+// ---------------------------------------------------------------------------
+/**
+ * Run this once from the Apps Script editor, before migrating the patients
+ * or opening the patient page on v11. It builds the Devices tab so it is
+ * ready for data entry from the first row:
+ *
+ *  - the tab, with DEVICE_HEADERS in row 1, frozen;
+ *  - a Google Sheets Table over it named "Devices", so new rows from
+ *    addDevice land inside it (with banding and filters);
+ *  - a dropdown on every category column (device_type, side, level,
+ *    construction, status, status_reason), with the DEVICE_CHOICES lists;
+ *  - fitted_date and status_change_date as Date columns, which show
+ *    dd/mm/yyyy and give a date picker in the Sheet;
+ *  - fitted_by limited to the emails on the Staff tab;
+ *  - column widths that fit each heading and its usual values.
+ *
+ * Safe to run again: an existing tab and Table are kept as they are (with
+ * any rows in them), and the fitted_by dropdown and the widths are set again.
+ *
+ * Uses the "Google Sheets API" advanced service (already switched on for
+ * the Followups Table, see appsscript.json).
+ *
+ * @return {Object} { ok: true, created_tab, created_table, fitted_by_note }
+ *   or { ok: false, error }.
+ */
+function setupDevicesTab() {
+  try {
+    const result = ensureDevicesTab_(SpreadsheetApp.openById(CONFIG.SHEET_ID));
+    Logger.log(JSON.stringify(result, null, 2));
+    return result;
+  } catch (err) {
+    const failed = { ok: false, error: String(err && err.message ? err.message : err) };
+    Logger.log(JSON.stringify(failed));
+    return failed;
+  }
+}
+
+/** The work behind setupDevicesTab(), kept apart so the offline tests can call it. */
+function ensureDevicesTab_(spreadsheet) {
+  if (typeof Sheets === "undefined") {
+    throw new Error(
+      'The "Google Sheets API" advanced service is off. In the Apps Script editor, open ' +
+        "Services, add Google Sheets API (version v4, identifier Sheets), then try again."
+    );
+  }
+
+  // Step 1: the tab and its header row.
+  let sheet = spreadsheet.getSheetByName(CONFIG.DEVICES_TAB);
+  const createdTab = !sheet;
+  if (createdTab) {
+    sheet = spreadsheet.insertSheet(CONFIG.DEVICES_TAB);
+    sheet
+      .getRange(1, 1, 1, DEVICE_HEADERS.length)
+      .setValues([DEVICE_HEADERS])
+      .setFontWeight("bold");
+    sheet.setFrozenRows(1);
+  }
+  const headers = getHeaders_(sheet);
+  const wrongOrder = DEVICE_HEADERS.some(function (name, i) {
+    return headers[i] !== name;
+  });
+  if (wrongOrder) {
+    return {
+      ok: false,
+      error:
+        "Row 1 of the Devices tab must be exactly: " +
+        DEVICE_HEADERS.join(", ") +
+        ". Fix row 1 (or delete the tab), then run setupDevicesTab again.",
+    };
+  }
+
+  // Step 2: the Table, with its dropdown and date columns. The Table covers
+  // the header row and one empty row, which addDevice fills first.
+  const spreadsheetId = spreadsheet.getId();
+  const createdTable = !findTable_(spreadsheetId, sheet.getSheetId());
+  if (createdTable) {
+    Sheets.Spreadsheets.batchUpdate(
+      {
+        requests: [
+          {
+            addTable: {
+              table: {
+                name: CONFIG.DEVICES_TAB,
+                range: {
+                  sheetId: sheet.getSheetId(),
+                  startRowIndex: 0,
+                  endRowIndex: Math.max(sheet.getLastRow(), 2),
+                  startColumnIndex: 0,
+                  endColumnIndex: DEVICE_HEADERS.length,
+                },
+                columnProperties: DEVICE_HEADERS.map(deviceColumnProperties_),
+              },
+            },
+          },
+        ],
+      },
+      spreadsheetId
+    );
+  }
+
+  // Step 3: fitted_by only takes an email from the Staff tab's email
+  // column. A Table dropdown can only hold a fixed list, so this is a Sheet
+  // dropdown that reads the Staff tab, and stays right as staff change.
+  // If Sheets refuses it on a Table column, the rest of the setup stands and
+  // the reason comes back as a note (the server checks fitted_by anyway).
+  let fittedByNote = "";
+  try {
+    const staffSheet = getTab_(spreadsheet, CONFIG.STAFF_TAB);
+    const emailColumn = getHeaders_(staffSheet).indexOf("email") + 1;
+    if (emailColumn === 0) throw new Error("the Staff tab has no email column");
+    const rule = SpreadsheetApp.newDataValidation()
+      .requireValueInRange(
+        staffSheet.getRange(2, emailColumn, staffSheet.getMaxRows() - 1, 1),
+        true
+      )
+      .setAllowInvalid(false)
+      .build();
+    sheet
+      .getRange(2, DEVICE_HEADERS.indexOf("fitted_by") + 1, sheet.getMaxRows() - 1, 1)
+      .setDataValidation(rule);
+    SpreadsheetApp.flush();
+  } catch (err) {
+    fittedByNote =
+      "The fitted_by dropdown could not be set: " + (err && err.message ? err.message : err);
+  }
+
+  // Step 4: column widths.
+  DEVICE_HEADERS.forEach(function (name, i) {
+    sheet.setColumnWidth(i + 1, DEVICE_COLUMN_WIDTHS[name]);
+  });
+
+  return {
+    ok: true,
+    created_tab: createdTab,
+    created_table: createdTable,
+    fitted_by_note: fittedByNote,
+    message:
+      (createdTable ? "Devices tab and Table are ready." : "The Devices Table was already there.") +
+      (fittedByNote ? " " + fittedByNote : ""),
+  };
+}
+
+/**
+ * How the Devices Table describes one column (Sheets API
+ * TableColumnProperties): a Date column, a dropdown with its list, or a
+ * plain column.
+ */
+function deviceColumnProperties_(name, index) {
+  const column = { columnIndex: index, columnName: name };
+  if (DEVICE_DATE_COLUMNS.dates.indexOf(name) !== -1) {
+    column.columnType = "DATE";
+  } else if (DEVICE_CHOICES[name]) {
+    column.columnType = "DROPDOWN";
+    column.dataValidationRule = {
+      condition: {
+        type: "ONE_OF_LIST",
+        values: DEVICE_CHOICES[name].map(function (value) {
+          return { userEnteredValue: value };
+        }),
+      },
+    };
+  }
+  return column;
+}
+
+// ---------------------------------------------------------------------------
 // 8. Editor tests
 // ---------------------------------------------------------------------------
 /**
@@ -2460,7 +3614,8 @@ function testAddPatient() {
     nearest_clinic: "Test Clinic",
     distance_to_clinic_km: 12,
     amputation_date: "2026-06-01",
-    amputation_level: "transtibial",
+    amputation_side: "Left",
+    amputation_level: "Transtibial (below knee)",
     amputation_cause: "diabetes",
     assessment_date: "2026-09-01",
     fitting_date: "2026-11-01",

@@ -346,7 +346,10 @@ test("patient 9. an invalid status, date or distance is refused and nothing is w
       { date_of_birth: "2026-02-30" },
       "date_of_birth must be a date written as YYYY-MM-DD, for example 2026-12-18.",
     ],
-    [{ amputation_level: "knee" }, /^amputation_level must be one of: transtibial/],
+    [
+      { amputation_level: "knee" },
+      /^amputation_level must be one of: Transfemoral \(above knee\);/,
+    ],
     [
       { distance_to_clinic_km: "-3" },
       /^distance_to_clinic_km must be a number of kilometres above 0/,

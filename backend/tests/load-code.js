@@ -111,6 +111,18 @@ function fakeSheet(name, rows, parent) {
           });
           return range;
         },
+        setDataValidation: (rule) => {
+          for (let c = col; c < col + numCols; c++) {
+            if (sheet.rejectValidation) {
+              parent.pendingError = new Error(sheet.rejectValidation);
+              return range;
+            }
+            sheet.validation[c] = Object.assign({ fromRow: row, numRows: numRows }, rule);
+          }
+          return range;
+        },
+        tabName: name,
+        column: col,
         setFontWeight: (weight) => {
           sheet.format.fontWeight = weight;
           return range;
@@ -149,9 +161,54 @@ function fakeSheet(name, rows, parent) {
     setFrozenRows: (n) => {
       sheet.frozenRows = n;
     },
+    // sheet.validation records each dropdown set with setDataValidation,
+    // keyed by column number: { kind: "list", values } or { kind: "range", range }.
+    validation: {},
+    columnWidths: {},
+    setColumnWidth: (column, width) => {
+      sheet.columnWidths[column] = width;
+    },
+    /** Puts `count` empty columns after column `after` in every row, like Sheets. */
+    insertColumnsAfter: (after, count) => {
+      rows.forEach((r) => {
+        while (r.length < after) r.push("");
+        r.splice(after, 0, ...new Array(count).fill(""));
+      });
+    },
     appendRow: (r) => rows.push(r),
   };
   return sheet;
+}
+
+/**
+ * Pretend SpreadsheetApp.newDataValidation(). build() gives a plain object
+ * saying what the rule allows, which setDataValidation records on the sheet:
+ *   { kind: "list", values, showDropdown, allowInvalid }
+ *   { kind: "range", tab, column, allowInvalid }
+ */
+function fakeValidationBuilder() {
+  const rule = { allowInvalid: true };
+  const builder = {
+    requireValueInList: (values, showDropdown) => {
+      Object.assign(rule, { kind: "list", values: values.slice(), showDropdown });
+      return builder;
+    },
+    requireValueInRange: (range, showDropdown) => {
+      Object.assign(rule, {
+        kind: "range",
+        tab: range.tabName,
+        column: range.column,
+        showDropdown,
+      });
+      return builder;
+    },
+    setAllowInvalid: (allow) => {
+      rule.allowInvalid = allow;
+      return builder;
+    },
+    build: () => Object.assign({}, rule),
+  };
+  return builder;
 }
 
 /** A pretend trigger: { handler, type, schedule }, with Apps Script's getters. */
@@ -260,8 +317,9 @@ function loadCode(options) {
   Object.keys(opts.tabs || {}).forEach((name) => {
     tabs[name] = fakeSheet(name, opts.tabs[name], spreadsheet);
   });
-  Object.keys(opts.tables || {}).forEach((name) => {
-    const table = opts.tables[name];
+  const tables = opts.tables || {};
+  Object.keys(tables).forEach((name) => {
+    const table = tables[name];
     const types = table.columnTypes || {};
     if (tabs[name]) {
       tabs[name].typedColumns = table.columnNames
@@ -303,7 +361,11 @@ function loadCode(options) {
         throw new Error("Fake only supports the patterns yyyy-MM-dd and Z");
       },
     },
-    SpreadsheetApp: { openById: () => spreadsheet, flush: () => spreadsheet.flush() },
+    SpreadsheetApp: {
+      openById: () => spreadsheet,
+      flush: () => spreadsheet.flush(),
+      newDataValidation: fakeValidationBuilder,
+    },
     UrlFetchApp: {
       fetch: (url) => {
         const token = decodeURIComponent(url.split("?id_token=")[1] || "");
@@ -345,7 +407,7 @@ function loadCode(options) {
     },
     Sheets: opts.noSheetsService
       ? undefined
-      : fakeSheetsService(tabs, opts.tables || {}, sheetsApiCalls, committed),
+      : fakeSheetsService(tabs, tables, sheetsApiCalls, committed),
   };
   if (opts.noSheetsService) delete context.Sheets;
   vm.createContext(context);
@@ -362,6 +424,7 @@ function loadCode(options) {
   context.triggers = triggers;
   context.lock = lock;
   context.sheetsApiCalls = sheetsApiCalls;
+  context.tables = tables;
   context.endExecution = () => spreadsheet.flush();
   return context;
 }
@@ -410,6 +473,10 @@ function fakeSheetsService(tabs, tables, calls, committed) {
       batchUpdate: (body, spreadsheetId) => {
         calls.push({ method: "batchUpdate", spreadsheetId: spreadsheetId, body: body });
         body.requests.forEach((request) => {
+          if (request.addTable) {
+            addFakeTable(tabs, tables, request.addTable.table);
+            return;
+          }
           const append = request.appendCells;
           const tabName = Object.keys(tables).find((n) => tables[n].tableId === append.tableId);
           if (!tabName) throw new Error("No table with id " + append.tableId);
@@ -432,6 +499,31 @@ function fakeSheetsService(tabs, tables, calls, committed) {
       },
     },
   };
+}
+
+/**
+ * Does what the Sheets API's addTable request does to the pretend Sheet: the
+ * tab becomes a Table, and its typed columns (DATE, DROPDOWN, ...) refuse
+ * number formats from then on, as in Sheets. tables[tabName].added keeps the
+ * request's own description for the tests to check.
+ */
+function addFakeTable(tabs, tables, table) {
+  const tabName = Object.keys(tabs).find((n) => tabs[n].getSheetId() === table.range.sheetId);
+  if (!tabName) throw new Error("No grid with id: " + table.range.sheetId);
+  if (tables[tabName]) throw new Error("This range already holds a table.");
+  const columnTypes = {};
+  table.columnProperties.forEach((column) => {
+    if (column.columnType) columnTypes[column.columnName] = column.columnType;
+  });
+  tables[tabName] = {
+    tableId: "table-" + tabName,
+    columnNames: table.columnProperties.map((column) => column.columnName),
+    columnTypes,
+    added: table,
+  };
+  tabs[tabName].typedColumns = table.columnProperties
+    .filter((column) => column.columnType)
+    .map((column) => column.columnIndex + 1);
 }
 
 /**
